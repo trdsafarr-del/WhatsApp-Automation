@@ -1233,6 +1233,72 @@ export async function installShopifyScriptTag(
   }
 }
 
+export async function uninstallShopifyScriptTag(
+  settings: AppSettings
+): Promise<{ ok: boolean; removedCount?: number; error?: string }> {
+  if (!hasLiveShopifyCredentials(settings)) {
+    return { ok: false, error: 'Configure Shopify credentials first.' };
+  }
+  const domain = normalizeShopifyDomain(settings.shopifyStoreDomain);
+  const auth = await resolveShopifyAccessToken(settings);
+  if (!auth.token) {
+    return { ok: false, error: auth.error };
+  }
+
+  try {
+    const listRes = await fetch(
+      `https://${domain}/admin/api/${SHOPIFY_API_VERSION}/script_tags.json`,
+      {
+        headers: {
+          'X-Shopify-Access-Token': auth.token,
+          'Content-Type': 'application/json',
+        },
+      }
+    );
+    if (!listRes.ok) {
+      const body = await listRes.text();
+      if (listRes.status === 403) {
+        return {
+          ok: false,
+          error: 'Shopify app does not have "write_script_tags" scope.',
+        };
+      }
+      return { ok: false, error: `Shopify ScriptTag API ${listRes.status}: ${body.slice(0, 160)}` };
+    }
+
+    const existing = (await listRes.json()) as {
+      script_tags?: Array<{ id?: number; src?: string }>;
+    };
+    const matching = (existing.script_tags || []).filter(
+      (st) => st.id && typeof st.src === 'string' && st.src.includes('/api/storefront/widget.js')
+    );
+
+    let removedCount = 0;
+    for (const tag of matching) {
+      const delRes = await fetch(
+        `https://${domain}/admin/api/${SHOPIFY_API_VERSION}/script_tags/${tag.id}.json`,
+        {
+          method: 'DELETE',
+          headers: {
+            'X-Shopify-Access-Token': auth.token,
+            'Content-Type': 'application/json',
+          },
+        }
+      );
+      if (delRes.ok) {
+        removedCount += 1;
+      }
+    }
+
+    return { ok: true, removedCount };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'Network error removing Shopify ScriptTag',
+    };
+  }
+}
+
 export async function upsertShopifyStorePage(
   settings: AppSettings,
   page: {

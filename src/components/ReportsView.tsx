@@ -434,7 +434,7 @@ export function ReportsView({
 
   const confirmedPct = pctOf(totals.confirmedOrders, totals.totalOrders);
   const notConfirmedPct = pctOf(totals.notConfirmedOnWhatsApp, totals.totalOrders);
-  const cancelledPct = Math.max(0, 100 - confirmedPct - notConfirmedPct);
+  const cancelledPct = pctOf(totals.cancelledOrders, totals.totalOrders);
 
   const trackingPct = pctOf(totals.trackingAddedTotal, totals.totalOrders);
   const inTransitPct = pctOf(totals.inTransitCount, totals.totalOrders);

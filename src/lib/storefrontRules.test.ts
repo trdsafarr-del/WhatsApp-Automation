@@ -122,10 +122,14 @@ test('renderBulkSeoTemplate, slugifyProductHandle, and buildProductJsonLd produc
 
   const snippet = buildShopifyLiquidSnippet('https://orderpulse.vercel.app/');
   assert.ok(snippet.includes('https://orderpulse.vercel.app/api/storefront/widget.js'));
+  assert.ok(!snippet.includes('orderpulse-pincode-bar'));
 });
 
 test('auto-pincode helpers extract public client IP, GPS reverse geocode, and IP geo payloads', () => {
-  assert.equal(DEFAULT_STOREFRONT_CONFIG.autoDetectPincode, true);
+  assert.equal(DEFAULT_STOREFRONT_CONFIG.pincodeGateEnabled, false);
+  assert.equal(DEFAULT_STOREFRONT_CONFIG.autoDetectPincode, false);
+  assert.equal(DEFAULT_STOREFRONT_CONFIG.hideUnavailableProducts, false);
+  assert.equal(DEFAULT_STOREFRONT_CONFIG.showDeliveryEstimateOnPdp, false);
 
   assert.equal(
     extractClientIpFromHeaders({
@@ -210,5 +214,19 @@ test('evaluateProductForPincode handles undefined allowedPincodes/blockedPincode
   };
   const blockEval = evaluateProductForPincode(rtdbStrippedBlock, '121001');
   assert.equal(blockEval.available, true);
+});
+
+test('storefront widget script completely disables pincode card/bar injection and cleans up legacy attachments', async () => {
+  const { buildStorefrontWidgetScript } = await import('../../server/storefront.js');
+  const script = buildStorefrontWidgetScript('https://faridabad.broomiesbakery.in', null);
+
+  assert.ok(script.includes('cleanupPincodeAttachments()'));
+  assert.ok(!script.includes('Delivering to '));
+  assert.ok(!script.includes('renderPincodeActionBox'));
+  assert.ok(!script.includes('injectBanner'));
+  assert.ok(!script.includes('applyCatalogAvailability'));
+  assert.ok(!script.includes('/api/storefront/auto-pincode'));
+  assert.ok(!script.includes('/api/storefront/reverse-pincode'));
+  assert.ok(!script.includes('navigator.geolocation'));
 });
 

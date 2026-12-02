@@ -5,6 +5,7 @@ import {
   DEFAULT_SETTINGS,
   hasConfiguredShopify,
   isOrderOnOrAfterStartDate,
+  isOrderPendingConfirmation,
   mergeProgressedOrderRecords,
   readCleanEnvVar,
   resolvePersistentDataDir,
@@ -1331,7 +1332,9 @@ class PersistentStore {
   }
 
   getQueuedOrders(): OrderRecord[] {
-    return this.state.orders.filter((o) => o.pollStatus === 'queued');
+    return this.state.orders.filter(
+      (o) => o.pollStatus === 'queued' && isOrderPendingConfirmation(o)
+    );
   }
 
   getOrderById(id: string): OrderRecord | undefined {
@@ -1348,7 +1351,7 @@ class PersistentStore {
 
   findLatestPendingOrderByPhone(phoneDigits: string): OrderRecord | undefined {
     return this.state.orders.find((o) => {
-      if (o.pollStatus !== 'poll_sent' && o.pollStatus !== 'queued') return false;
+      if (!isOrderPendingConfirmation(o)) return false;
       const orderDigits = o.customerPhone.replace(/\D/g, '');
       if (orderDigits.length < 7 || phoneDigits.length < 7) return false;
       return (
@@ -1555,6 +1558,10 @@ class PersistentStore {
     };
     return {
       ...merged,
+      pincodeGateEnabled: false,
+      autoDetectPincode: false,
+      hideUnavailableProducts: false,
+      showDeliveryEstimateOnPdp: false,
       festivalTheme: normalizeFestivalThemeConfig(merged.festivalTheme),
     };
   }
@@ -1564,6 +1571,10 @@ class PersistentStore {
     this.state.storefrontConfig = {
       ...current,
       ...partial,
+      pincodeGateEnabled: false,
+      autoDetectPincode: false,
+      hideUnavailableProducts: false,
+      showDeliveryEstimateOnPdp: false,
       festivalTheme:
         partial.festivalTheme !== undefined
           ? normalizeFestivalThemeConfig({

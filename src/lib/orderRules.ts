@@ -280,9 +280,7 @@ export function mergeShopifyTags(
  */
 export function computeOrderMetrics(orders: OrderRecord[]): OrderMetrics {
   const totalOrders = orders.length;
-  const pendingPolls = orders.filter(
-    (o) => o.pollStatus === 'poll_sent' || o.pollStatus === 'queued'
-  ).length;
+  const pendingPolls = orders.filter((o) => isOrderPendingConfirmation(o)).length;
   const confirmedCount = orders.filter((o) => o.pollStatus === 'confirmed').length;
   const cancelledCount = orders.filter((o) => o.pollStatus === 'cancelled_by_user').length;
 
@@ -493,12 +491,29 @@ export function extractShopifyTrackingInfo(raw: {
  * Skips already-decided/voided/refunded orders, orders before syncStartDate, and > 24h stale orders.
  */
 export function shouldAutoDispatchPoll(
-  order: Pick<OrderRecord, 'pollStatus' | 'createdAt'> & { financialStatus?: string },
+  order: Pick<OrderRecord, 'pollStatus' | 'createdAt'> &
+    Partial<
+      Pick<
+        OrderRecord,
+        | 'financialStatus'
+        | 'fulfillmentStatus'
+        | 'shipmentStatus'
+        | 'shopifyTags'
+        | 'trackingNumber'
+        | 'trackingUrl'
+        | 'trackingSentAt'
+        | 'trackingSentValue'
+        | 'shopifyCancelledAt'
+        | 'orderNote'
+        | 'lastCourierScanRemark'
+      >
+    >,
   settings: Pick<AppSettings, 'autoSendPollOnNewOrder'> & { syncStartDate?: string },
   nowMs = Date.now()
 ): boolean {
   if (!settings.autoSendPollOnNewOrder) return false;
   if (order.pollStatus !== 'queued') return false;
+  if (!isOrderPendingConfirmation(order)) return false;
   if (!isOrderOnOrAfterStartDate(order.createdAt, settings.syncStartDate)) return false;
 
   const fin = (order.financialStatus || '').trim().toLowerCase();
@@ -1182,6 +1197,59 @@ export function isOrderReadyToDispatch(
 }
 
 /**
+ * Checks whether an order is genuinely still pending WhatsApp confirmation:
+ * pollStatus is `poll_sent` or `queued`, AND it has NOT already been delivered,
+ * dispatched/fulfilled, tracking-added, in-transit, RTO-returned, or cancelled in Shopify.
+ */
+export function isOrderPendingConfirmation(
+  order: Pick<OrderRecord, 'pollStatus'> &
+    Partial<
+      Pick<
+        OrderRecord,
+        | 'fulfillmentStatus'
+        | 'shipmentStatus'
+        | 'shopifyTags'
+        | 'trackingNumber'
+        | 'trackingUrl'
+        | 'trackingSentAt'
+        | 'trackingSentValue'
+        | 'shopifyCancelledAt'
+        | 'orderNote'
+        | 'lastCourierScanRemark'
+      >
+    >
+): boolean {
+  if (order.pollStatus !== 'poll_sent' && order.pollStatus !== 'queued') {
+    return false;
+  }
+  if (order.shopifyCancelledAt) return false;
+
+  const shipOrder = {
+    fulfillmentStatus: order.fulfillmentStatus ?? null,
+    shipmentStatus: order.shipmentStatus ?? null,
+    shopifyTags: order.shopifyTags || '',
+    trackingNumber: order.trackingNumber,
+    trackingUrl: order.trackingUrl,
+    trackingSentAt: order.trackingSentAt,
+    trackingSentValue: order.trackingSentValue,
+    orderNote: order.orderNote,
+    lastCourierScanRemark: order.lastCourierScanRemark,
+  };
+
+  if (
+    isOrderDelivered(shipOrder) ||
+    isOrderRtoReturn(shipOrder) ||
+    isOrderInTransit(shipOrder) ||
+    isOrderTrackingAdded(shipOrder) ||
+    isOrderDispatched(shipOrder)
+  ) {
+    return false;
+  }
+
+  return true;
+}
+
+/**
  * Checks whether an order has been dispatched/fulfilled on today's IST calendar date.
  */
 export function isOrderDispatchedToday(
@@ -1316,7 +1384,7 @@ export function buildOrdersPdfSummaryAndRows(orders: OrderRecord[]): PdfReportSu
   const rows: PdfOrderRowData[] = orders.map((order) => {
     if (order.pollStatus === 'confirmed') confirmed += 1;
     else if (order.pollStatus === 'cancelled_by_user') cancelled += 1;
-    else if (order.pollStatus === 'poll_sent' || order.pollStatus === 'queued') pending += 1;
+    else if (isOrderPendingConfirmation(order)) pending += 1;
 
     const dispatchInfo = getDispatchStatusInfo(order);
     if (
@@ -1385,16 +1453,58 @@ export function buildOrdersPdfSummaryAndRows(orders: OrderRecord[]): PdfReportSu
 
 /**
  * Checks whether the customer has NOT confirmed (or cancelled) via WhatsApp yet
- * (poll_sent, queued, or failed).
+ * (poll_sent, queued, or failed) AND the order has not already been fulfilled/delivered/RTO/cancelled.
  */
 export function isOrderNotConfirmedOnWhatsApp(
-  order: Pick<OrderRecord, 'pollStatus'>
+  order: Pick<OrderRecord, 'pollStatus'> &
+    Partial<
+      Pick<
+        OrderRecord,
+        | 'fulfillmentStatus'
+        | 'shipmentStatus'
+        | 'shopifyTags'
+        | 'trackingNumber'
+        | 'trackingUrl'
+        | 'trackingSentAt'
+        | 'trackingSentValue'
+        | 'shopifyCancelledAt'
+        | 'orderNote'
+        | 'lastCourierScanRemark'
+      >
+    >
 ): boolean {
-  return (
-    order.pollStatus === 'poll_sent' ||
-    order.pollStatus === 'queued' ||
-    order.pollStatus === 'failed'
-  );
+  if (
+    order.pollStatus !== 'poll_sent' &&
+    order.pollStatus !== 'queued' &&
+    order.pollStatus !== 'failed'
+  ) {
+    return false;
+  }
+  if (order.shopifyCancelledAt) return false;
+
+  const shipOrder = {
+    fulfillmentStatus: order.fulfillmentStatus ?? null,
+    shipmentStatus: order.shipmentStatus ?? null,
+    shopifyTags: order.shopifyTags || '',
+    trackingNumber: order.trackingNumber,
+    trackingUrl: order.trackingUrl,
+    trackingSentAt: order.trackingSentAt,
+    trackingSentValue: order.trackingSentValue,
+    orderNote: order.orderNote,
+    lastCourierScanRemark: order.lastCourierScanRemark,
+  };
+
+  if (
+    isOrderDelivered(shipOrder) ||
+    isOrderRtoReturn(shipOrder) ||
+    isOrderInTransit(shipOrder) ||
+    isOrderTrackingAdded(shipOrder) ||
+    isOrderDispatched(shipOrder)
+  ) {
+    return false;
+  }
+
+  return true;
 }
 
 /**
@@ -1521,10 +1631,10 @@ export function buildDailyReportSummary(orders: OrderRecord[]): DailyReportSumma
       if (order.pollStatus === 'confirmed') {
         confirmedOrders += 1;
         confirmedValue += orderVal;
-      } else if (order.pollStatus === 'cancelled_by_user') {
+      } else if (order.pollStatus === 'cancelled_by_user' || Boolean(order.shopifyCancelledAt)) {
         cancelledOrders += 1;
         cancelledValue += orderVal;
-      } else {
+      } else if (isOrderNotConfirmedOnWhatsApp(order)) {
         notConfirmedOnWhatsApp += 1;
         notConfirmedValue += orderVal;
       }

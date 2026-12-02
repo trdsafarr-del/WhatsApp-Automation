@@ -6,10 +6,10 @@ import type {
 } from './types.js';
 
 export const DEFAULT_STOREFRONT_CONFIG: StorefrontConfig = {
-  pincodeGateEnabled: true,
-  autoDetectPincode: true,
-  hideUnavailableProducts: true,
-  showDeliveryEstimateOnPdp: true,
+  pincodeGateEnabled: false,
+  autoDetectPincode: false,
+  hideUnavailableProducts: false,
+  showDeliveryEstimateOnPdp: false,
   defaultDeliveryDays: 4,
   pincodePromptTitle: 'Check product availability at your pincode',
   unavailableBadgeText: 'Not deliverable to this pincode',
@@ -546,16 +546,15 @@ export function buildProductJsonLd(
 
 /**
  * Generates the 1-time Shopify Liquid snippet that connects the store's existing theme
- * to the OrderPulse Storefront Pincode Filter & SEO Bridge.
+ * to OrderPulse Theme & SEO Schema (with all storefront pincode attachments disabled).
  */
 export function buildShopifyLiquidSnippet(appOrigin: string): string {
   const cleanOrigin = (appOrigin || 'https://YOUR-ORDERPULSE-URL.vercel.app').replace(/\/+$/, '');
   return `{% comment %}
-  OrderPulse Storefront Bridge — Pincode Catalog Filter & Live SEO Schema
+  OrderPulse Storefront Bridge — Theme & Live SEO Schema (Pincode Widget Disabled)
   Paste once into Snippets -> orderpulse-bridge.liquid and render in theme.liquid before </body>:
   {% render 'orderpulse-bridge' %}
 {% endcomment %}
-<div id="orderpulse-pincode-bar" data-app-origin="${cleanOrigin}" data-page-type="{{ request.page_type }}" data-product-handle="{{ product.handle | escape }}"></div>
 <script src="${cleanOrigin}/api/storefront/widget.js" defer></script>`;
 }
 

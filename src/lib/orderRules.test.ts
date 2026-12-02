@@ -45,6 +45,7 @@ import {
   isOrderInTransit,
   isOrderNotConfirmedOnWhatsApp,
   isOrderOnOrAfterStartDate,
+  isOrderPendingConfirmation,
   isOrderReadyToDispatch,
   isOrderRtoReturn,
   isOrderTrackingAdded,
@@ -2230,4 +2231,113 @@ test('hasCloudOrderChanges and computeOrdersProgressFingerprint detect Pending t
     computeOrdersProgressFingerprint([order1, order2Confirmed])
   );
 });
+
+test('isOrderPendingConfirmation excludes delivered, dispatched, in-transit, RTO, and cancelled orders from Pending', () => {
+  const basePending: OrderRecord = {
+    id: 'ord-pend-1',
+    shopifyOrderId: '901',
+    orderNumber: '#1901',
+    customerName: 'Neha Verma',
+    customerPhone: '+919876543210',
+    customerEmail: '',
+    totalPrice: '1075.00',
+    currency: 'INR',
+    lineItemsSummary: '1x Almond Cookies',
+    financialStatus: 'pending',
+    fulfillmentStatus: null,
+    shipmentStatus: null,
+    shopifyTags: 'cod, waiting for confirmation',
+    pollStatus: 'poll_sent',
+    whatsappMessageId: 'msg-p1',
+    pollQuestion: 'Confirm?',
+    pollSentAt: '2026-11-30T06:00:00.000Z',
+    respondedAt: null,
+    responseChannel: null,
+    shopifySynced: true,
+    createdAt: '2026-11-30T05:55:00.000Z',
+    events: [],
+  };
+
+  const deliveredWithoutConfirmTag: OrderRecord = {
+    ...basePending,
+    id: 'ord-pend-2',
+    shopifyOrderId: '902',
+    orderNumber: '#1902',
+    fulfillmentStatus: 'fulfilled',
+    shipmentStatus: 'delivered',
+    trackingNumber: 'DLV902',
+  };
+
+  const deliveredByTagQueued: OrderRecord = {
+    ...basePending,
+    id: 'ord-pend-3',
+    shopifyOrderId: '903',
+    orderNumber: '#1903',
+    pollStatus: 'queued',
+    shopifyTags: 'cod, delivered',
+  };
+
+  const inTransitWithoutConfirm: OrderRecord = {
+    ...basePending,
+    id: 'ord-pend-4',
+    shopifyOrderId: '904',
+    orderNumber: '#1904',
+    fulfillmentStatus: 'fulfilled',
+    shipmentStatus: 'in_transit',
+    trackingNumber: 'DLV904',
+  };
+
+  const rtoWithoutConfirm: OrderRecord = {
+    ...basePending,
+    id: 'ord-pend-5',
+    shopifyOrderId: '905',
+    orderNumber: '#1905',
+    fulfillmentStatus: 'fulfilled',
+    shipmentStatus: 'rto_delivered',
+  };
+
+  const shopifyCancelledQueued: OrderRecord = {
+    ...basePending,
+    id: 'ord-pend-6',
+    shopifyOrderId: '906',
+    orderNumber: '#1906',
+    pollStatus: 'queued',
+    shopifyCancelledAt: '2026-11-30T07:00:00.000Z',
+  };
+
+  assert.equal(isOrderPendingConfirmation(basePending), true);
+  assert.equal(isOrderPendingConfirmation(deliveredWithoutConfirmTag), false);
+  assert.equal(isOrderPendingConfirmation(deliveredByTagQueued), false);
+  assert.equal(isOrderPendingConfirmation(inTransitWithoutConfirm), false);
+  assert.equal(isOrderPendingConfirmation(rtoWithoutConfirm), false);
+  assert.equal(isOrderPendingConfirmation(shopifyCancelledQueued), false);
+
+  assert.equal(isOrderNotConfirmedOnWhatsApp(basePending), true);
+  assert.equal(isOrderNotConfirmedOnWhatsApp(deliveredWithoutConfirmTag), false);
+  assert.equal(isOrderNotConfirmedOnWhatsApp(inTransitWithoutConfirm), false);
+  assert.equal(isOrderNotConfirmedOnWhatsApp(rtoWithoutConfirm), false);
+
+  const now = Date.parse('2026-11-30T08:00:00.000Z');
+  assert.equal(shouldAutoDispatchPoll(deliveredByTagQueued, DEFAULT_SETTINGS, now), false);
+  assert.equal(shouldAutoDispatchPoll(shopifyCancelledQueued, DEFAULT_SETTINGS, now), false);
+
+  const all = [
+    basePending,
+    deliveredWithoutConfirmTag,
+    deliveredByTagQueued,
+    inTransitWithoutConfirm,
+    rtoWithoutConfirm,
+    shopifyCancelledQueued,
+  ];
+  const metrics = computeOrderMetrics(all);
+  assert.equal(metrics.pendingPolls, 1);
+
+  const pdfSummary = buildOrdersPdfSummaryAndRows(all);
+  assert.equal(pdfSummary.pending, 1);
+
+  const dailySummary = buildDailyReportSummary(all);
+  assert.equal(dailySummary.totals.notConfirmedOnWhatsApp, 1);
+  assert.equal(dailySummary.totals.deliveredCount, 2);
+});
+
 

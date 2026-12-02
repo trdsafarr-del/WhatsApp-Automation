@@ -97,6 +97,7 @@ export function PincodeCatalogView({
   const [bridgeForm, setBridgeForm] = useState<StorefrontConfig>(storefrontConfig);
   const [savingBridge, setSavingBridge] = useState(false);
   const [installingScript, setInstallingScript] = useState(false);
+  const [uninstallingScript, setUninstallingScript] = useState(false);
   const [copiedSnippet, setCopiedSnippet] = useState(false);
 
   useEffect(() => {
@@ -487,6 +488,42 @@ export function PincodeCatalogView({
     }
   };
 
+  const handleUninstallScriptTag = async () => {
+    setUninstallingScript(true);
+    setStatusBanner(null);
+    try {
+      const res = await dashboardFetch('/api/storefront/uninstall-shopify', {
+        method: 'POST',
+      });
+      const data = (await res.json()) as {
+        ok?: boolean;
+        removedCount?: number;
+        storefrontConfig?: StorefrontConfig;
+        error?: string;
+      };
+      if (data.storefrontConfig) {
+        onStorefrontConfigUpdated(data.storefrontConfig);
+      }
+      if (res.ok && data.ok) {
+        const count = data.removedCount ?? 0;
+        setStatusBanner({
+          ok: true,
+          text:
+            count > 0
+              ? `Removed ${count} OrderPulse ScriptTag${count === 1 ? '' : 's'} from your Shopify website.`
+              : 'No OrderPulse ScriptTag was attached on Shopify — your storefront is clean.',
+        });
+      } else {
+        setStatusBanner({
+          ok: false,
+          text: data.error || 'Could not remove ScriptTag from Shopify.',
+        });
+      }
+    } finally {
+      setUninstallingScript(false);
+    }
+  };
+
   const handleCopySnippet = async () => {
     try {
       await navigator.clipboard.writeText(liquidSnippet);
@@ -691,17 +728,13 @@ export function PincodeCatalogView({
         </div>
         <div className="rounded-xl border border-slate-800/90 bg-slate-900/75 p-4 backdrop-blur-md">
           <p className="text-[11px] font-medium uppercase tracking-wider text-slate-400">
-            Storefront Gate
+            Storefront Pincode Card
           </p>
-          <p className="mt-1 text-lg font-bold text-white">
-            {bridgeForm.pincodeGateEnabled ? (
-              <span className="text-emerald-400">Active</span>
-            ) : (
-              <span className="text-slate-400">Paused</span>
-            )}
+          <p className="mt-1 text-lg font-bold text-slate-300">
+            OFF
           </p>
           <p className="mt-0.5 text-[11px] text-slate-500">
-            {bridgeForm.hideUnavailableProducts ? 'Hiding unavailable items' : 'Showing badge'}
+            Removed from live website
           </p>
         </div>
       </div>
@@ -1124,14 +1157,23 @@ export function PincodeCatalogView({
             <div className="flex items-center gap-2">
               <Globe className="h-4 w-4 text-sky-400" aria-hidden="true" />
               <h3 className="font-display text-sm font-semibold text-white">
-                Live Shopify Storefront Bridge (Auto-Filter & Delivery Bar)
+                Live Shopify Storefront Pincode Widget (Turned OFF)
               </h3>
             </div>
             <p className="mt-0.5 text-xs text-slate-400">
-              Connects your live Shopify website to this dashboard so unavailable products automatically hide or block Add-to-Cart based on customer pincode.
+              All website pincode cards, top bar, checkout/PDP delivery boxes, auto-detection, and product hiding are completely turned OFF and automatically cleaned up from your website.
             </p>
           </div>
           <div className="flex flex-wrap gap-2">
+            <button
+              type="button"
+              disabled={uninstallingScript}
+              onClick={() => void handleUninstallScriptTag()}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-rose-500/40 bg-rose-500/15 px-3 py-2 text-xs font-semibold text-rose-200 hover:bg-rose-500/25 disabled:opacity-50"
+            >
+              <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+              {uninstallingScript ? 'Removing...' : 'Remove Shopify ScriptTag'}
+            </button>
             <button
               type="button"
               disabled={installingScript}
@@ -1142,7 +1184,7 @@ export function PincodeCatalogView({
                 className={`h-3.5 w-3.5 ${installingScript ? 'animate-spin' : ''}`}
                 aria-hidden="true"
               />
-              {installingScript ? 'Installing...' : '1-Click Shopify ScriptTag Install'}
+              {installingScript ? 'Installing...' : 'Install Theme/SEO ScriptTag'}
             </button>
             <button
               type="submit"
@@ -1150,54 +1192,46 @@ export function PincodeCatalogView({
               className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-emerald-500 disabled:opacity-50"
             >
               <Save className="h-3.5 w-3.5" aria-hidden="true" />
-              {savingBridge ? 'Saving...' : 'Save Widget Settings'}
+              {savingBridge ? 'Saving...' : 'Save Settings'}
             </button>
           </div>
         </div>
 
         <div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-          <label className="flex items-center justify-between rounded-xl border border-slate-800 bg-slate-950/60 px-3.5 py-2.5 text-xs text-slate-200">
-            <span>Enable Pincode Bar on Storefront</span>
+          <label className="flex items-center justify-between rounded-xl border border-slate-800/70 bg-slate-950/40 px-3.5 py-2.5 text-xs text-slate-400 opacity-75">
+            <span>Storefront Pincode Card &amp; Bar (OFF)</span>
             <input
               type="checkbox"
-              checked={bridgeForm.pincodeGateEnabled}
-              onChange={(e) =>
-                setBridgeForm((prev) => ({ ...prev, pincodeGateEnabled: e.target.checked }))
-              }
-              className="h-4 w-4 accent-emerald-500"
+              checked={false}
+              disabled
+              className="h-4 w-4 accent-slate-600"
             />
           </label>
-          <label className="flex items-center justify-between rounded-xl border border-slate-800 bg-slate-950/60 px-3.5 py-2.5 text-xs text-slate-200">
-            <span>Auto-Fetch Visitor Pincode (IP + GPS)</span>
+          <label className="flex items-center justify-between rounded-xl border border-slate-800/70 bg-slate-950/40 px-3.5 py-2.5 text-xs text-slate-400 opacity-75">
+            <span>Auto-Fetch Visitor Pincode (OFF)</span>
             <input
               type="checkbox"
-              checked={bridgeForm.autoDetectPincode !== false}
-              onChange={(e) =>
-                setBridgeForm((prev) => ({ ...prev, autoDetectPincode: e.target.checked }))
-              }
-              className="h-4 w-4 accent-emerald-500"
+              checked={false}
+              disabled
+              className="h-4 w-4 accent-slate-600"
             />
           </label>
-          <label className="flex items-center justify-between rounded-xl border border-slate-800 bg-slate-950/60 px-3.5 py-2.5 text-xs text-slate-200">
-            <span>Hide Unavailable Cards Completely</span>
+          <label className="flex items-center justify-between rounded-xl border border-slate-800/70 bg-slate-950/40 px-3.5 py-2.5 text-xs text-slate-400 opacity-75">
+            <span>Hide Unavailable Cards (OFF)</span>
             <input
               type="checkbox"
-              checked={bridgeForm.hideUnavailableProducts}
-              onChange={(e) =>
-                setBridgeForm((prev) => ({ ...prev, hideUnavailableProducts: e.target.checked }))
-              }
-              className="h-4 w-4 accent-emerald-500"
+              checked={false}
+              disabled
+              className="h-4 w-4 accent-slate-600"
             />
           </label>
-          <label className="flex items-center justify-between rounded-xl border border-slate-800 bg-slate-950/60 px-3.5 py-2.5 text-xs text-slate-200">
-            <span>Show Delivery ETA on Product Page</span>
+          <label className="flex items-center justify-between rounded-xl border border-slate-800/70 bg-slate-950/40 px-3.5 py-2.5 text-xs text-slate-400 opacity-75">
+            <span>Show Delivery ETA on Product Page (OFF)</span>
             <input
               type="checkbox"
-              checked={bridgeForm.showDeliveryEstimateOnPdp}
-              onChange={(e) =>
-                setBridgeForm((prev) => ({ ...prev, showDeliveryEstimateOnPdp: e.target.checked }))
-              }
-              className="h-4 w-4 accent-emerald-500"
+              checked={false}
+              disabled
+              className="h-4 w-4 accent-slate-600"
             />
           </label>
         </div>

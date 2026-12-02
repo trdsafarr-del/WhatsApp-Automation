@@ -26,6 +26,7 @@ import {
   isOrderDelivered,
   isOrderDispatchedToday,
   isOrderInTransit,
+  isOrderPendingConfirmation,
   isOrderReadyToDispatch,
   isOrderRtoReturn,
   isOrderTrackingAdded,
@@ -248,6 +249,11 @@ export function OrdersView({
     [orders]
   );
 
+  const pendingCount = useMemo(
+    () => orders.filter((o) => isOrderPendingConfirmation(o)).length,
+    [orders]
+  );
+
   const filteredOrders = useMemo(() => {
     const q = search.trim().toLowerCase();
     return orders.filter((order) => {
@@ -272,7 +278,7 @@ export function OrdersView({
       if (filter === 'high_rto' && !hasHighRtoTag(order.shopifyTags)) {
         return false;
       }
-      if (filter === 'pending' && order.pollStatus !== 'poll_sent' && order.pollStatus !== 'queued') {
+      if (filter === 'pending' && !isOrderPendingConfirmation(order)) {
         return false;
       }
       if (filter === 'confirmed' && order.pollStatus !== 'confirmed') {
@@ -310,7 +316,7 @@ export function OrdersView({
       case 'high_rto':
         return `High RTO Risk (${highRtoCount})`;
       case 'pending':
-        return 'Pending Confirmation';
+        return `Pending Confirmation (${pendingCount})`;
       case 'confirmed':
         return 'Confirmed Orders';
       case 'cancelled':
@@ -327,6 +333,7 @@ export function OrdersView({
     deliveredCount,
     rtoReturnCount,
     highRtoCount,
+    pendingCount,
   ]);
 
   function handleExportPdf() {
@@ -782,7 +789,7 @@ export function OrdersView({
               { id: 'delivered', label: `Delivered (${deliveredCount})` },
               { id: 'rto_return', label: `RTO Return (${rtoReturnCount})` },
               { id: 'high_rto', label: `High RTO (${highRtoCount})` },
-              { id: 'pending', label: 'Pending' },
+              { id: 'pending', label: `Pending (${pendingCount})` },
               { id: 'confirmed', label: 'Confirmed' },
               { id: 'cancelled', label: 'Cancelled' },
             ] as const
