@@ -4,6 +4,8 @@ import {
   isOrderOnOrAfterStartDate,
   shouldAutoCancelOpenShopifyOrder,
   shouldAutoDispatchPoll,
+  shouldAutoSendDelivered,
+  shouldAutoSendOutForDelivery,
   shouldAutoSendTracking,
   shouldPreserveRecentLocalNote,
   shouldPreserveRecentLocalTags,
@@ -125,11 +127,30 @@ export async function syncShopifyOrdersNow(
             await whatsappManager.dispatchTrackingMessage(parsed);
             trackingSentCount += 1;
           }
+
+          if (
+            whatsappManager.isConnected() &&
+            shouldAutoSendOutForDelivery(undefined, parsed, settings)
+          ) {
+            await whatsappManager.dispatchOutForDeliveryMessage(parsed);
+          }
+
+          if (
+            whatsappManager.isConnected() &&
+            shouldAutoSendDelivered(undefined, parsed, settings)
+          ) {
+            await whatsappManager.dispatchDeliveredMessage(parsed);
+          }
         } else {
           const prevTrackingSnapshot = {
             trackingUrl: existing.trackingUrl,
             trackingNumber: existing.trackingNumber,
             trackingSentValue: existing.trackingSentValue,
+          };
+          const prevLifecycleSnapshot = {
+            shipmentStatus: existing.shipmentStatus,
+            outForDeliverySentAt: existing.outForDeliverySentAt,
+            deliveredNoticeSentAt: existing.deliveredNoticeSentAt,
           };
 
           const preserveLocalDecision = shouldPreserveRecentLocalTags(existing);
@@ -253,6 +274,20 @@ export async function syncShopifyOrdersNow(
           ) {
             await whatsappManager.dispatchTrackingMessage(existing);
             trackingSentCount += 1;
+          }
+
+          if (
+            whatsappManager.isConnected() &&
+            shouldAutoSendOutForDelivery(prevLifecycleSnapshot, existing, settings)
+          ) {
+            await whatsappManager.dispatchOutForDeliveryMessage(existing);
+          }
+
+          if (
+            whatsappManager.isConnected() &&
+            shouldAutoSendDelivered(prevLifecycleSnapshot, existing, settings)
+          ) {
+            await whatsappManager.dispatchDeliveredMessage(existing);
           }
         }
 

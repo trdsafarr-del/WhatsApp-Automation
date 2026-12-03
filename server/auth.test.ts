@@ -13,6 +13,23 @@ import {
   extractPollSecretFromMessage,
   serializePollCacheEntry,
 } from './whatsapp';
+import {
+  extractCloudWebhookStatusEvents,
+  extractInboundCloudWebhookEvents,
+  verifyMetaWebhookChallenge,
+  verifyMetaWebhookSignature,
+} from './whatsappCloud';
+import {
+  getWhatsAppDisplayState,
+  shouldAutoSendDelivered,
+  shouldAutoSendOutForDelivery,
+} from '../src/lib/orderRules';
+import {
+  META_TEMPLATE_CATALOG,
+  buildMetaCreateTemplatePayload,
+  buildMetaTemplateSendParameters,
+  sanitizeMetaTemplateParam,
+} from '../src/lib/whatsappTemplates';
 
 test('verifyPasscodeMatch checks exact password cleanly with whitespace trimming', () => {
   assert.equal(verifyPasscodeMatch('5060', '5060'), true);
@@ -51,6 +68,7 @@ test('isPublicApiPath allows Shopify storefront, App Proxy, webhooks, and health
   assert.equal(isPublicApiPath('/api/auth/logout'), true);
   assert.equal(isPublicApiPath('/api/webhooks/shopify/orders-create'), true);
   assert.equal(isPublicApiPath('/api/webhooks/shopify/orders-updated'), true);
+  assert.equal(isPublicApiPath('/api/webhooks/whatsapp/cloud'), true);
   assert.equal(isPublicApiPath('/api/shopify-proxy'), true);
   assert.equal(isPublicApiPath('/api/shopify-proxy/cakes-near-sector-31-faridabad'), true);
   assert.equal(isPublicApiPath('/api/shopify-proxy/sitemap.xml'), true);
@@ -63,6 +81,9 @@ test('isPublicApiPath allows Shopify storefront, App Proxy, webhooks, and health
   assert.equal(isPublicApiPath('/api/dashboard'), false);
   assert.equal(isPublicApiPath('/api/settings'), false);
   assert.equal(isPublicApiPath('/api/whatsapp/connect'), false);
+  assert.equal(isPublicApiPath('/api/whatsapp/cloud/connect'), false);
+  assert.equal(isPublicApiPath('/api/whatsapp/cloud/test'), false);
+  assert.equal(isPublicApiPath('/api/whatsapp/cloud/disconnect'), false);
   assert.equal(isPublicApiPath('/api/shopify/sync'), false);
   assert.equal(isPublicApiPath('/api/orders/123/vote'), false);
   assert.equal(isPublicApiPath('/api/seo/geo-config'), false);
@@ -159,4 +180,253 @@ test('WhatsApp poll messageSecret survives JSON & Firebase RTDB serialization vi
   assert.ok(recovered);
   assert.deepEqual(Array.from(recovered), Array.from(secretBytes));
 });
+
+test('WhatsApp Cloud API webhook challenge, HMAC-SHA256 verification, inbound event parsing, and display state work accurately', async () => {
+  const crypto = await import('node:crypto');
+
+  // 1) Webhook GET challenge verification
+  assert.deepEqual(
+    verifyMetaWebhookChallenge(
+      { mode: 'subscribe', verifyToken: 'orderpulse_wa_verify', challenge: '123456789' },
+      'orderpulse_wa_verify'
+    ),
+    { ok: true, challenge: '123456789' }
+  );
+  assert.equal(
+    verifyMetaWebhookChallenge(
+      { mode: 'subscribe', verifyToken: 'wrong_token', challenge: '123456789' },
+      'orderpulse_wa_verify'
+    ).ok,
+    false
+  );
+
+  // 2) Webhook POST HMAC-SHA256 verification
+  const rawPayload = JSON.stringify({ object: 'whatsapp_business_account', entry: [] });
+  const secret = 'meta-app-secret-test';
+  const validSig =
+    'sha256=' + crypto.createHmac('sha256', secret).update(rawPayload).digest('hex');
+  assert.equal(verifyMetaWebhookSignature(rawPayload, validSig, secret), true);
+  assert.equal(verifyMetaWebhookSignature(rawPayload, 'sha256=' + '0'.repeat(64), secret), false);
+  assert.equal(verifyMetaWebhookSignature(rawPayload, undefined, secret), false);
+  assert.equal(verifyMetaWebhookSignature(rawPayload, undefined, ''), true);
+
+  // 3) Inbound interactive button + text parsing
+  const parsed = extractInboundCloudWebhookEvents({
+    entry: [
+      {
+        changes: [
+          {
+            value: {
+              messages: [
+                {
+                  from: '919876543210',
+                  type: 'interactive',
+                  context: { id: 'wamid.orig1' },
+                  interactive: {
+                    type: 'button_reply',
+                    button_reply: { id: 'confirm:ord-999', title: 'Confirm Order' },
+                  },
+                },
+                {
+                  from: '919811112222',
+                  type: 'text',
+                  text: { body: 'cancel' },
+                },
+              ],
+            },
+          },
+        ],
+      },
+    ],
+  });
+  assert.equal(parsed.length, 2);
+  assert.equal(parsed[0].buttonDecision, 'confirm');
+  assert.equal(parsed[0].buttonOrderId, 'ord-999');
+  assert.equal(parsed[0].channel, 'whatsapp_poll');
+  assert.equal(parsed[1].replyText, 'cancel');
+  assert.equal(parsed[1].channel, 'whatsapp_text');
+
+  // 4) Cloud API display state works on serverless (Vercel) without showing remote mirror warnings
+  const display = getWhatsAppDisplayState({
+    status: 'connected',
+    mode: 'cloud_api',
+    phoneNumber: '+91 92664 24088',
+    isServerless: true,
+    sessionPersisted: true,
+  });
+  assert.equal(display.isLocalConnected, true);
+  assert.equal(display.isLinked, true);
+  assert.equal(display.isRemoteLinked, false);
+  assert.equal(display.sidebarLabel, 'Cloud API');
+  assert.match(display.statusLabel, /Official Cloud API/);
+});
+
+test('Meta Utility Templates catalog, Quick-Reply poll tracking, delivery statuses, and lifecycle notification guards work end-to-end', () => {
+  // 1) All Meta Template routes require dashboard authentication
+  assert.equal(isPublicApiPath('/api/whatsapp/cloud/templates'), false);
+  assert.equal(isPublicApiPath('/api/whatsapp/cloud/templates/sync'), false);
+  assert.equal(isPublicApiPath('/api/whatsapp/cloud/templates/submit'), false);
+
+  // 2) All 6 pre-built Utility templates build Meta-compliant payloads with examples
+  assert.equal(META_TEMPLATE_CATALOG.length, 6);
+  for (const def of META_TEMPLATE_CATALOG) {
+    assert.match(def.metaName, /^[a-z0-9_]+$/);
+    assert.equal(def.category, 'UTILITY');
+    const payload = buildMetaCreateTemplatePayload(def, {
+      language: 'en',
+      shopName: 'Broomies Bakery',
+    }) as {
+      name: string;
+      language: string;
+      category: string;
+      components: Array<{ type: string; example?: { body_text?: string[][] }; buttons?: unknown[] }>;
+    };
+    assert.equal(payload.name, def.metaName);
+    assert.equal(payload.category, 'UTILITY');
+    assert.equal(payload.language, 'en');
+    const bodyComp = payload.components.find((c) => c.type === 'BODY');
+    assert.ok(bodyComp?.example?.body_text?.[0]?.length === def.variableLabels.length);
+    if (def.key === 'order_confirm_poll') {
+      const btnComp = payload.components.find((c) => c.type === 'BUTTONS');
+      assert.equal(btnComp?.buttons?.length, 2);
+    }
+  }
+
+  // 3) Parameter sanitizer strips newlines/tabs and prevents empty parameters (Meta #132018)
+  assert.equal(sanitizeMetaTemplateParam('  Line1\n\t   Line2  ', 'Fallback', 40), 'Line1 Line2');
+  assert.equal(sanitizeMetaTemplateParam('   \n  ', 'Fallback', 40), 'Fallback');
+  const params = buildMetaTemplateSendParameters(
+    'order_confirm_poll',
+    {
+      id: 'ord-1',
+      customerName: 'Asha\nVerma',
+      orderNumber: '#1099',
+      totalPrice: '649',
+      currency: 'INR',
+      lineItemsSummary: '',
+      trackingCompany: '',
+      trackingNumber: '',
+      trackingUrl: '',
+    },
+    { shopName: 'Broomies Bakery' }
+  );
+  assert.equal(params.length, 5);
+  assert.equal(params[0].text, 'Asha Verma');
+  assert.equal(params[3].text, 'Your items');
+
+  // 4) Template Quick-Reply button taps (`type: 'button'`) and delivery/read/failed statuses parse cleanly
+  const btnEvents = extractInboundCloudWebhookEvents({
+    entry: [
+      {
+        changes: [
+          {
+            value: {
+              messages: [
+                {
+                  from: '919910759790',
+                  type: 'button',
+                  context: { id: 'wamid.poll123' },
+                  button: { text: 'Confirm Order', payload: 'Confirm Order' },
+                },
+              ],
+            },
+          },
+        ],
+      },
+    ],
+  });
+  assert.equal(btnEvents.length, 1);
+  assert.equal(btnEvents[0].channel, 'whatsapp_poll');
+  assert.equal(btnEvents[0].buttonDecision, 'confirm');
+  assert.equal(btnEvents[0].contextMessageId, 'wamid.poll123');
+
+  const statusEvents = extractCloudWebhookStatusEvents({
+    entry: [
+      {
+        changes: [
+          {
+            value: {
+              statuses: [
+                { id: 'wamid.poll123', recipient_id: '919910759790', status: 'delivered' },
+                {
+                  id: 'wamid.poll999',
+                  recipient_id: '919910759790',
+                  status: 'failed',
+                  errors: [{ code: 131047, title: 'Re-engagement message' }],
+                },
+              ],
+            },
+          },
+        ],
+      },
+    ],
+  });
+  assert.equal(statusEvents.length, 2);
+  assert.equal(statusEvents[0].status, 'delivered');
+  assert.equal(statusEvents[1].status, 'failed');
+  assert.match(statusEvents[1].errorText || '', /131047/);
+
+  // 5) Out for Delivery & Delivered notification transition + duplicate prevention guards
+  const nowIso = new Date().toISOString();
+  assert.equal(
+    shouldAutoSendOutForDelivery(
+      { shipmentStatus: 'in_transit', outForDeliverySentAt: null },
+      {
+        shipmentStatus: 'out_for_delivery',
+        outForDeliverySentAt: null,
+        customerPhone: '+919910759790',
+        fulfilledAt: nowIso,
+        createdAt: nowIso,
+      },
+      { autoSendOutForDeliveryMessage: true }
+    ),
+    true
+  );
+  assert.equal(
+    shouldAutoSendOutForDelivery(
+      { shipmentStatus: 'out_for_delivery', outForDeliverySentAt: nowIso },
+      {
+        shipmentStatus: 'out_for_delivery',
+        outForDeliverySentAt: nowIso,
+        customerPhone: '+919910759790',
+        fulfilledAt: nowIso,
+        createdAt: nowIso,
+      },
+      { autoSendOutForDeliveryMessage: true }
+    ),
+    false
+  );
+  assert.equal(
+    shouldAutoSendDelivered(
+      { shipmentStatus: 'out_for_delivery', deliveredNoticeSentAt: null },
+      {
+        shipmentStatus: 'delivered',
+        deliveredNoticeSentAt: null,
+        customerPhone: '+919910759790',
+        deliveredAt: nowIso,
+        fulfilledAt: nowIso,
+        createdAt: nowIso,
+      },
+      { autoSendDeliveredMessage: true }
+    ),
+    true
+  );
+  assert.equal(
+    shouldAutoSendDelivered(
+      { shipmentStatus: 'delivered', deliveredNoticeSentAt: nowIso },
+      {
+        shipmentStatus: 'delivered',
+        deliveredNoticeSentAt: nowIso,
+        customerPhone: '+919910759790',
+        deliveredAt: nowIso,
+        fulfilledAt: nowIso,
+        createdAt: nowIso,
+      },
+      { autoSendDeliveredMessage: true }
+    ),
+    false
+  );
+});
+
+
 

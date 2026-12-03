@@ -514,6 +514,30 @@ export function OrdersView({
                       WhatsApp tracking sent at {formatRelativeTime(order.trackingSentAt)}
                     </p>
                   )}
+                  {order.outForDeliverySentAt && (
+                    <p className="mt-0.5 text-[11px] text-sky-300">
+                      Out for Delivery alert sent {formatRelativeTime(order.outForDeliverySentAt)}
+                    </p>
+                  )}
+                  {order.deliveredNoticeSentAt && (
+                    <p className="mt-0.5 text-[11px] text-emerald-300">
+                      Delivered notice sent {formatRelativeTime(order.deliveredNoticeSentAt)}
+                    </p>
+                  )}
+                  {order.whatsappDeliveryStatus && (
+                    <p
+                      className={`mt-0.5 text-[11px] ${
+                        order.whatsappDeliveryStatus === 'failed'
+                          ? 'text-rose-300'
+                          : order.whatsappDeliveryStatus === 'read'
+                            ? 'text-emerald-300'
+                            : 'text-slate-300'
+                      }`}
+                    >
+                      Poll status: {order.whatsappDeliveryStatus.toUpperCase()}
+                      {order.whatsappDeliveryError ? ` (${order.whatsappDeliveryError})` : ''}
+                    </p>
+                  )}
                 </div>
               </div>
             )}

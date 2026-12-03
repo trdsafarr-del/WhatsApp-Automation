@@ -182,8 +182,13 @@ function buildRtdbConfigNode(params: {
     'mode' | 'connectedAt' | 'activeHostKind' | 'phoneNumber' | 'pushName'
   >;
 }) {
+  const {
+    whatsappCloudAccessToken: _waToken,
+    whatsappCloudAppSecret: _waSecret,
+    ...safeSettings
+  } = params.settings;
   return stripUndefinedDeep({
-    settings: { ...params.settings },
+    settings: safeSettings,
     storefrontConfig: { ...params.storefrontConfig },
     geoSeoConfig: { ...params.geoSeoConfig },
     whatsappMeta: {

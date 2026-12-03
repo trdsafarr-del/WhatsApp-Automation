@@ -4,6 +4,7 @@ import {
   BookOpen,
   Cloud,
   CloudOff,
+  FileCheck2,
   Layers,
   LayoutList,
   Lock,
@@ -22,6 +23,7 @@ import {
 } from 'lucide-react';
 import { DashboardLockScreen } from './components/DashboardLockScreen';
 import { LiveAmbientBackground, type BackgroundMode } from './components/LiveAmbientBackground';
+import { MetaTemplatesView } from './components/MetaTemplatesView';
 import { OrdersView } from './components/OrdersView';
 import { PincodeCatalogView } from './components/PincodeCatalogView';
 import { ReportsView } from './components/ReportsView';
@@ -66,6 +68,7 @@ import type {
   StorefrontConfig,
   WhatsAppEngineMode,
   WhatsAppState,
+  WhatsAppTemplateKey,
 } from './lib/types';
 
 type ActiveTab =
@@ -75,6 +78,7 @@ type ActiveTab =
   | 'seo'
   | 'theme'
   | 'whatsapp'
+  | 'templates'
   | 'settings'
   | 'setup';
 
@@ -123,7 +127,8 @@ const NAV_ITEMS: Array<{
 }> = [
   { id: 'orders', label: 'Orders & Polls', shortLabel: 'Orders', section: 'operations', icon: LayoutList },
   { id: 'reports', label: 'Daily Reports & PDF', shortLabel: 'Reports', section: 'operations', icon: BarChart3 },
-  { id: 'whatsapp', label: 'WhatsApp QR', shortLabel: 'WhatsApp', section: 'operations', icon: QrCode },
+  { id: 'whatsapp', label: 'WhatsApp & API', shortLabel: 'WhatsApp', section: 'operations', icon: QrCode },
+  { id: 'templates', label: 'Meta Templates', shortLabel: 'Templates', section: 'operations', icon: FileCheck2 },
   { id: 'pincode', label: 'Pincode Catalog', shortLabel: 'Pincode', section: 'storefront', icon: MapPin },
   { id: 'seo', label: 'SEO Manager', shortLabel: 'SEO', section: 'storefront', icon: SearchCheck },
   { id: 'theme', label: 'Theme Studio', shortLabel: 'Theme', section: 'storefront', badge: 'Next', icon: Palette },
@@ -510,7 +515,7 @@ export default function App() {
       }
       if (cloudWaChanged && cloudWa) {
         setWhatsapp((prev) => {
-          if (prev.status === 'connected') return prev;
+          if (prev.status === 'connected' || prev.mode === 'cloud_api') return prev;
           const isDifferentHost = Boolean(
             cloudWa.activeHostKind && prev.hostKind && cloudWa.activeHostKind !== prev.hostKind
           );
@@ -961,6 +966,202 @@ export default function App() {
     }
   };
 
+  const pushCloudStateToRtdbImmediately = (
+    nextSettings?: AppSettings,
+    nextWhatsapp?: WhatsAppState
+  ) => {
+    if (syncTrackerRef.current.permissionBlocked) return;
+    const latest = latestStateRef.current;
+    void syncDeltaToRtdb(
+      {
+        settings: nextSettings || latest.settings,
+        storefrontConfig: latest.storefrontConfig,
+        geoSeoConfig: latest.geoSeoConfig,
+        whatsapp: nextWhatsapp || latest.whatsapp,
+        orders: latest.orders,
+        products: latest.products,
+      },
+      syncTrackerRef.current
+    ).catch(() => {
+      // Non-fatal immediate RTDB mirror
+    });
+  };
+
+  const handleWhatsAppCloudConnect = async (payload: {
+    phoneNumberId: string;
+    wabaId?: string;
+    accessToken: string;
+    verifyToken: string;
+    appSecret?: string;
+    apiVersion?: string;
+    templateName?: string;
+    templateLanguage?: string;
+  }): Promise<{ ok: boolean; error?: string; message?: string }> => {
+    setWhatsappBusy(true);
+    try {
+      const res = await dashboardFetch('/api/whatsapp/cloud/connect', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        ok?: boolean;
+        error?: string;
+        whatsapp?: WhatsAppState;
+        settings?: AppSettings;
+        verification?: { verifiedName?: string; displayPhoneNumber?: string };
+      };
+      if (data.whatsapp) setWhatsapp(data.whatsapp);
+      if (data.settings) setSettings(data.settings);
+      if (!res.ok || !data.ok) {
+        return { ok: false, error: data.error || 'WhatsApp Cloud API login failed.' };
+      }
+      pushCloudStateToRtdbImmediately(data.settings, data.whatsapp);
+      return {
+        ok: true,
+        message: `Connected to ${data.verification?.verifiedName || 'WhatsApp Cloud API'} (${data.verification?.displayPhoneNumber || payload.phoneNumberId}).`,
+      };
+    } catch {
+      return { ok: false, error: 'Network error connecting to WhatsApp Cloud API.' };
+    } finally {
+      setWhatsappBusy(false);
+    }
+  };
+
+  const handleWhatsAppCloudTest = async (
+    testPhone?: string
+  ): Promise<{ ok: boolean; error?: string; message?: string }> => {
+    setWhatsappBusy(true);
+    try {
+      const res = await dashboardFetch('/api/whatsapp/cloud/test', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ testPhone: testPhone || '' }),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        ok?: boolean;
+        error?: string;
+        message?: string;
+      };
+      if (!res.ok || !data.ok) {
+        return { ok: false, error: data.error || 'Cloud API test failed.' };
+      }
+      return { ok: true, message: data.message || 'WhatsApp Cloud API is verified and live.' };
+    } catch {
+      return { ok: false, error: 'Network error testing WhatsApp Cloud API.' };
+    } finally {
+      setWhatsappBusy(false);
+    }
+  };
+
+  const handleWhatsAppCloudDisconnect = async (clearCredentials = false) => {
+    setWhatsappBusy(true);
+    try {
+      const res = await dashboardFetch('/api/whatsapp/cloud/disconnect', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ clearCredentials }),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        whatsapp?: WhatsAppState;
+        settings?: AppSettings;
+      };
+      if (data.whatsapp) setWhatsapp(data.whatsapp);
+      if (data.settings) setSettings(data.settings);
+      pushCloudStateToRtdbImmediately(data.settings, data.whatsapp);
+    } finally {
+      setWhatsappBusy(false);
+    }
+  };
+
+  const handleSyncMetaTemplates = async (
+    wabaId?: string
+  ): Promise<{ ok: boolean; error?: string; message?: string }> => {
+    setWhatsappBusy(true);
+    try {
+      const res = await dashboardFetch('/api/whatsapp/cloud/templates/sync', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ wabaId: wabaId || '' }),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        ok?: boolean;
+        error?: string;
+        whatsapp?: WhatsAppState;
+        settings?: AppSettings;
+        statuses?: Record<string, { status?: string }>;
+      };
+      if (data.whatsapp) setWhatsapp(data.whatsapp);
+      if (data.settings) setSettings(data.settings);
+      if (!res.ok || !data.ok) {
+        return { ok: false, error: data.error || 'Could not sync templates from Meta.' };
+      }
+      pushCloudStateToRtdbImmediately(data.settings, data.whatsapp);
+      const approved = Object.values(data.statuses || {}).filter(
+        (s) => s?.status === 'APPROVED'
+      ).length;
+      return {
+        ok: true,
+        message: `Synced with Meta successfully — ${approved} of 6 templates are Approved.`,
+      };
+    } catch {
+      return { ok: false, error: 'Network error syncing templates with Meta.' };
+    } finally {
+      setWhatsappBusy(false);
+    }
+  };
+
+  const handleSubmitMetaTemplate = async (params: {
+    templateKey?: WhatsAppTemplateKey;
+    submitAll?: boolean;
+    language?: string;
+    wabaId?: string;
+  }): Promise<{ ok: boolean; error?: string; message?: string }> => {
+    setWhatsappBusy(true);
+    try {
+      const res = await dashboardFetch('/api/whatsapp/cloud/templates/submit', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(params),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        ok?: boolean;
+        error?: string;
+        whatsapp?: WhatsAppState;
+        settings?: AppSettings;
+        results?: Array<{
+          key: string;
+          ok: boolean;
+          alreadyExisted?: boolean;
+          status?: string;
+          error?: string;
+        }>;
+      };
+      if (data.whatsapp) setWhatsapp(data.whatsapp);
+      if (data.settings) setSettings(data.settings);
+      if (!res.ok || !data.ok) {
+        return { ok: false, error: data.error || 'Template submission to Meta failed.' };
+      }
+      pushCloudStateToRtdbImmediately(data.settings, data.whatsapp);
+      const okCount = (data.results || []).filter((r) => r.ok).length;
+      const failCount = (data.results || []).filter((r) => !r.ok).length;
+      const firstFail = (data.results || []).find((r) => !r.ok)?.error;
+      return {
+        ok: true,
+        message:
+          failCount > 0
+            ? `Submitted ${okCount} template(s) to Meta (${failCount} failed: ${firstFail || 'check WABA permissions'}).`
+            : params.submitAll
+              ? `All ${okCount} templates submitted/synced with Meta! Click Refresh Status in 1–2 minutes to see Meta approval.`
+              : `Template submitted to Meta (${data.results?.[0]?.status || 'PENDING'}). Meta usually approves Utility templates within 1–2 minutes.`,
+      };
+    } catch {
+      return { ok: false, error: 'Network error submitting template to Meta.' };
+    } finally {
+      setWhatsappBusy(false);
+    }
+  };
+
   const handleSaveSettings = async (next: Partial<AppSettings>): Promise<boolean> => {
     const res = await dashboardFetch('/api/settings', {
       method: 'POST',
@@ -1159,8 +1360,12 @@ export default function App() {
       title: '1-Click Festival Theme Engine & Original Theme Restore',
     },
     whatsapp: {
-      breadcrumb: `${settings.shopName} / WhatsApp QR`,
-      title: '24/7 WhatsApp Linked Device Session',
+      breadcrumb: `${settings.shopName} / WhatsApp & Cloud API`,
+      title: '24/7 WhatsApp Cloud API & Linked Device Session',
+    },
+    templates: {
+      breadcrumb: `${settings.shopName} / Meta Templates`,
+      title: 'Meta Utility Templates & Customer Notification Center',
     },
     settings: {
       breadcrumb: `${settings.shopName} / Automation & Rules`,
@@ -1513,7 +1718,9 @@ export default function App() {
                   }`}
                 >
                   {waDisplay.isLocalConnected
-                    ? 'WA Live'
+                    ? whatsapp.mode === 'cloud_api'
+                      ? 'WA Cloud API · Live'
+                      : 'WA Live'
                     : waDisplay.isRemoteLinked
                       ? waDisplay.remoteHostLabel
                         ? `WA Live · ${waDisplay.remoteHostLabel}`
@@ -1864,11 +2071,28 @@ export default function App() {
             ) : activeTab === 'whatsapp' ? (
               <WhatsAppQrView
                 whatsapp={whatsapp}
+                settings={settings}
                 onConnect={handleWhatsAppConnect}
                 onRequestPairingCode={handleWhatsAppPairingCode}
                 onRestart={handleWhatsAppRestart}
                 onPause={handleWhatsAppPause}
                 onDisconnect={handleWhatsAppDisconnect}
+                onConnectCloudApi={handleWhatsAppCloudConnect}
+                onTestCloudApi={handleWhatsAppCloudTest}
+                onDisconnectCloudApi={handleWhatsAppCloudDisconnect}
+                onSyncMetaTemplates={handleSyncMetaTemplates}
+                onSubmitMetaTemplate={handleSubmitMetaTemplate}
+                onToggleSetting={handleSaveSettings}
+                isBusy={whatsappBusy}
+              />
+            ) : activeTab === 'templates' ? (
+              <MetaTemplatesView
+                whatsapp={whatsapp}
+                settings={settings}
+                onSyncTemplates={handleSyncMetaTemplates}
+                onSubmitTemplate={handleSubmitMetaTemplate}
+                onToggleSetting={handleSaveSettings}
+                onOpenApiLogin={() => setActiveTab('whatsapp')}
                 isBusy={whatsappBusy}
               />
             ) : activeTab === 'settings' ? (

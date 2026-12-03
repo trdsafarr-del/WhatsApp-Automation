@@ -16,7 +16,34 @@ export type WhatsAppConnectionStatus =
   | 'connected'
   | 'error';
 
-export type WhatsAppEngineMode = 'baileys_qr';
+export type WhatsAppEngineMode = 'baileys_qr' | 'cloud_api';
+
+export type WhatsAppTemplateKey =
+  | 'order_confirm_poll'
+  | 'order_confirmed'
+  | 'order_cancelled'
+  | 'order_shipped'
+  | 'out_for_delivery'
+  | 'order_delivered';
+
+export type MetaTemplateApprovalStatus =
+  | 'APPROVED'
+  | 'PENDING'
+  | 'REJECTED'
+  | 'PAUSED'
+  | 'DISABLED'
+  | 'NOT_SUBMITTED';
+
+export interface MetaTemplateStatusRecord {
+  key: WhatsAppTemplateKey;
+  metaName: string;
+  metaId?: string | null;
+  status: MetaTemplateApprovalStatus;
+  category?: string;
+  language: string;
+  rejectedReason?: string | null;
+  updatedAt: string;
+}
 
 export interface OrderEvent {
   id: string;
@@ -73,6 +100,12 @@ export interface OrderRecord {
   pollStatus: PollStatus;
   whatsappMessageId: string | null;
   whatsappTargetJid?: string | null;
+  whatsappDeliveryStatus?: 'sent' | 'delivered' | 'read' | 'failed' | null;
+  whatsappDeliveryError?: string | null;
+  confirmNoticeSentAt?: string | null;
+  cancelNoticeSentAt?: string | null;
+  outForDeliverySentAt?: string | null;
+  deliveredNoticeSentAt?: string | null;
   pollQuestion: string;
   pollSentAt: string | null;
   respondedAt: string | null;
@@ -95,10 +128,28 @@ export interface AppSettings {
   shopifyAccessToken: string;
   shopifyWebhookSecret: string;
   whatsappMode: WhatsAppEngineMode;
+  whatsappCloudPhoneNumberId?: string;
+  whatsappCloudWabaId?: string;
+  whatsappCloudAccessToken?: string;
+  whatsappCloudVerifyToken?: string;
+  whatsappCloudAppSecret?: string;
+  whatsappCloudApiVersion?: string;
+  whatsappCloudTemplateName?: string;
+  whatsappCloudTemplateLanguage?: string;
+  whatsappCloudVerifiedName?: string;
+  whatsappCloudDisplayPhone?: string;
+  whatsappCloudQualityRating?: string;
+  whatsappCloudExplicitlyDisabled?: boolean;
+  whatsappCloudTemplateStatuses?: Partial<
+    Record<WhatsAppTemplateKey, MetaTemplateStatusRecord>
+  >;
   defaultCountryCode: string;
   autoSendPollOnNewOrder: boolean;
   autoCancelInShopify: boolean;
   autoSendTrackingMessage: boolean;
+  autoSendOrderStatusNotifications?: boolean;
+  autoSendOutForDeliveryMessage?: boolean;
+  autoSendDeliveredMessage?: boolean;
   pollMessageTemplate: string;
   confirmOptionLabel: string;
   cancelOptionLabel: string;
@@ -108,6 +159,8 @@ export interface AppSettings {
   confirmReplyMessage: string;
   cancelReplyMessage: string;
   trackingMessageTemplate: string;
+  outForDeliveryMessageTemplate?: string;
+  deliveredMessageTemplate?: string;
   syncStartDate: string;
   delhiveryApiToken: string;
   delhiveryPickupPincode: string;
@@ -145,6 +198,20 @@ export interface WhatsAppState {
   remoteSessionActive?: boolean;
   activeHostKind?: string | null;
   hostKind?: string | null;
+  cloudApiConfigured?: boolean;
+  cloudPhoneNumberId?: string | null;
+  cloudWabaId?: string | null;
+  cloudVerifiedName?: string | null;
+  cloudDisplayPhone?: string | null;
+  cloudQualityRating?: string | null;
+  cloudApiVersion?: string | null;
+  cloudVerifyToken?: string | null;
+  cloudHasAppSecret?: boolean;
+  cloudTemplateName?: string | null;
+  cloudTemplateLanguage?: string | null;
+  cloudTemplateStatuses?: Partial<
+    Record<WhatsAppTemplateKey, MetaTemplateStatusRecord>
+  >;
   lastError: string | null;
 }
 

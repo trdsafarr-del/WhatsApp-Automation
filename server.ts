@@ -8,6 +8,8 @@ import {
   extractShopifyTrackingInfo,
   mergeShopifyTags,
   shouldAutoDispatchPoll,
+  shouldAutoSendDelivered,
+  shouldAutoSendOutForDelivery,
   shouldAutoSendTracking,
   shouldPreserveRecentLocalNote,
 } from './src/lib/orderRules.js';
@@ -34,6 +36,7 @@ import { registerGeoSeoRoutes } from './server/geoSeoRoutes.js';
 import { registerStorefrontRoutes } from './server/storefront.js';
 import { syncShopifyOrdersNow } from './server/sync.js';
 import { whatsappManager } from './server/whatsapp.js';
+import { registerWhatsAppCloudRoutes } from './server/whatsappCloud.js';
 
 const PORT = Number(process.env.PORT) || 3000;
 
@@ -154,6 +157,13 @@ async function startServer() {
 
   registerStorefrontRoutes(app);
   registerGeoSeoRoutes(app);
+  registerWhatsAppCloudRoutes(app, {
+    getState: () => whatsappManager.getState(),
+    pauseLocalSocketForCloudApi: () => whatsappManager.pauseLocalSocketForCloudApi(),
+    applyVoteToOrder: (orderId, selectedOption, channel, preferredReplyJid) =>
+      whatsappManager.applyVoteToOrder(orderId, selectedOption, channel, preferredReplyJid),
+    flushQueuedOrders: () => whatsappManager.flushQueuedOrders(),
+  });
 
   // WhatsApp QR / Session controls
   app.post('/api/whatsapp/connect', async (req: Request, res: Response) => {
@@ -205,7 +215,7 @@ async function startServer() {
       shopifyClientSecret: body.shopifyClientSecret ?? cur.shopifyClientSecret,
       shopifyAccessToken: body.shopifyAccessToken ?? cur.shopifyAccessToken,
       shopifyWebhookSecret: body.shopifyWebhookSecret ?? cur.shopifyWebhookSecret,
-      whatsappMode: body.whatsappMode ?? cur.whatsappMode,
+      whatsappMode: cur.whatsappMode,
       defaultCountryCode: body.defaultCountryCode ?? cur.defaultCountryCode,
       autoSendPollOnNewOrder:
         typeof body.autoSendPollOnNewOrder === 'boolean'
@@ -219,6 +229,18 @@ async function startServer() {
         typeof body.autoSendTrackingMessage === 'boolean'
           ? body.autoSendTrackingMessage
           : cur.autoSendTrackingMessage,
+      autoSendOrderStatusNotifications:
+        typeof body.autoSendOrderStatusNotifications === 'boolean'
+          ? body.autoSendOrderStatusNotifications
+          : cur.autoSendOrderStatusNotifications ?? true,
+      autoSendOutForDeliveryMessage:
+        typeof body.autoSendOutForDeliveryMessage === 'boolean'
+          ? body.autoSendOutForDeliveryMessage
+          : cur.autoSendOutForDeliveryMessage ?? true,
+      autoSendDeliveredMessage:
+        typeof body.autoSendDeliveredMessage === 'boolean'
+          ? body.autoSendDeliveredMessage
+          : cur.autoSendDeliveredMessage ?? true,
       pollMessageTemplate: body.pollMessageTemplate ?? cur.pollMessageTemplate,
       confirmOptionLabel: body.confirmOptionLabel ?? cur.confirmOptionLabel,
       cancelOptionLabel: body.cancelOptionLabel ?? cur.cancelOptionLabel,
@@ -228,6 +250,10 @@ async function startServer() {
       confirmReplyMessage: body.confirmReplyMessage ?? cur.confirmReplyMessage,
       cancelReplyMessage: body.cancelReplyMessage ?? cur.cancelReplyMessage,
       trackingMessageTemplate: body.trackingMessageTemplate ?? cur.trackingMessageTemplate,
+      outForDeliveryMessageTemplate:
+        body.outForDeliveryMessageTemplate ?? cur.outForDeliveryMessageTemplate,
+      deliveredMessageTemplate:
+        body.deliveredMessageTemplate ?? cur.deliveredMessageTemplate,
       syncStartDate: body.syncStartDate ?? cur.syncStartDate,
       delhiveryApiToken: body.delhiveryApiToken ?? cur.delhiveryApiToken,
       delhiveryPickupPincode: body.delhiveryPickupPincode ?? cur.delhiveryPickupPincode,
@@ -490,6 +516,12 @@ async function startServer() {
       if (whatsappManager.isConnected() && shouldAutoSendTracking(undefined, parsed, settings, tracking.fulfilledAt)) {
         await whatsappManager.dispatchTrackingMessage(parsed);
       }
+      if (whatsappManager.isConnected() && shouldAutoSendOutForDelivery(undefined, parsed, settings)) {
+        await whatsappManager.dispatchOutForDeliveryMessage(parsed);
+      }
+      if (whatsappManager.isConnected() && shouldAutoSendDelivered(undefined, parsed, settings)) {
+        await whatsappManager.dispatchDeliveredMessage(parsed);
+      }
       res.status(200).json({ ok: true, order: store.getOrderById(parsed.id) });
       return;
     }
@@ -498,6 +530,11 @@ async function startServer() {
       trackingUrl: existing.trackingUrl,
       trackingNumber: existing.trackingNumber,
       trackingSentValue: existing.trackingSentValue,
+    };
+    const prevLifecycleSnapshot = {
+      shipmentStatus: existing.shipmentStatus,
+      outForDeliverySentAt: existing.outForDeliverySentAt,
+      deliveredNoticeSentAt: existing.deliveredNoticeSentAt,
     };
     if (payload.tags !== undefined) existing.shopifyTags = payload.tags;
     if (!shouldPreserveRecentLocalNote(existing) && payload.note !== undefined) {
@@ -526,6 +563,20 @@ async function startServer() {
       shouldAutoSendTracking(prevSnapshot, existing, settings, tracking.fulfilledAt)
     ) {
       await whatsappManager.dispatchTrackingMessage(existing);
+    }
+
+    if (
+      whatsappManager.isConnected() &&
+      shouldAutoSendOutForDelivery(prevLifecycleSnapshot, existing, settings)
+    ) {
+      await whatsappManager.dispatchOutForDeliveryMessage(existing);
+    }
+
+    if (
+      whatsappManager.isConnected() &&
+      shouldAutoSendDelivered(prevLifecycleSnapshot, existing, settings)
+    ) {
+      await whatsappManager.dispatchDeliveredMessage(existing);
     }
 
     res.status(200).json({ ok: true, order: store.getOrderById(existing.id) });
@@ -651,6 +702,10 @@ async function startServer() {
         ? `Shopify order ${order.orderNumber} verified already cancelled in Shopify`
         : `Shopify order ${order.orderNumber} cancelled in Shopify (inventory restocked)`,
     });
+
+    if (whatsappManager.isConnected() && settings.autoSendOrderStatusNotifications !== false) {
+      await whatsappManager.dispatchOrderCancelledNotice(order);
+    }
 
     await store.flushRemote();
     const allOrders = store.getOrders();

@@ -2,5 +2,7 @@
   "name": "OrderPulse — Shopify & WhatsApp Order Confirmation",
   "description": "Automated Shopify order confirmation and cancellation dashboard with persistent WhatsApp QR login, customer poll dispatch, and automatic Shopify order tagging.",
   "requestFramePermissions": [],
-  "majorCapabilities": []
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
 }

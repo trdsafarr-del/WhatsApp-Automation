@@ -20,6 +20,15 @@ import {
 import type { OrderRecord, WhatsAppEngineMode, WhatsAppState } from '../src/lib/types.js';
 import { hasLiveShopifyCredentials, updateShopifyOrderTags } from './shopify.js';
 import { store } from './store.js';
+import {
+  fetchMetaTemplatesStatus,
+  hasWhatsAppCloudCredentials,
+  isWhatsAppCloudActive,
+  sendWhatsAppCloudLifecycleNotification,
+  sendWhatsAppCloudOrderConfirmation,
+  sendWhatsAppCloudTextMessage,
+  verifyWhatsAppCloudAccount,
+} from './whatsappCloud.js';
 
 export interface StoredPollRecord {
   key?: WAMessage['key'];
@@ -157,6 +166,7 @@ class WhatsAppManager {
 
   private inFlightDispatches = new Set<string>();
   private inFlightTracking = new Set<string>();
+  private inFlightLifecycle = new Set<string>();
 
   constructor() {
     if (!process.env.VERCEL) {
@@ -166,6 +176,9 @@ class WhatsAppManager {
   }
 
   isConnected(): boolean {
+    if (isWhatsAppCloudActive(store.getSettings())) {
+      return true;
+    }
     return Boolean(this.sock && this.status === 'connected');
   }
 
@@ -261,6 +274,11 @@ class WhatsAppManager {
   private async restorePersistedSession() {
     if (process.env.VERCEL) return;
     await store.ensureHydrated();
+    const settings = store.getSettings();
+    if (isWhatsAppCloudActive(settings)) {
+      await this.bootstrapCloudApiFromEnv();
+      return;
+    }
     const meta = store.getWhatsAppMeta();
     const currentHost = detectHostRuntimeKind();
     if (
@@ -294,6 +312,61 @@ class WhatsAppManager {
     }
   }
 
+  /**
+   * When WhatsApp Cloud API credentials are already provided in Secrets / env,
+   * automatically verify the Meta Business Profile + sync Meta template approval statuses on boot.
+   */
+  private async bootstrapCloudApiFromEnv(): Promise<void> {
+    try {
+      const settings = store.getSettings();
+      if (!isWhatsAppCloudActive(settings)) return;
+      const now = new Date().toISOString();
+
+      if (!settings.whatsappCloudVerifiedName || !settings.whatsappCloudDisplayPhone) {
+        const verification = await verifyWhatsAppCloudAccount({
+          phoneNumberId: settings.whatsappCloudPhoneNumberId || '',
+          accessToken: settings.whatsappCloudAccessToken || '',
+          apiVersion: settings.whatsappCloudApiVersion,
+        });
+        if (verification.ok) {
+          store.updateSettings({
+            whatsappMode: 'cloud_api',
+            whatsappCloudExplicitlyDisabled: false,
+            whatsappCloudVerifiedName:
+              verification.verifiedName || 'WhatsApp Cloud API',
+            whatsappCloudDisplayPhone:
+              verification.displayPhoneNumber || settings.whatsappCloudPhoneNumberId || '',
+            whatsappCloudQualityRating: verification.qualityRating || 'CONNECTED',
+          });
+          store.updateWhatsAppMeta({
+            mode: 'cloud_api',
+            connectedAt: store.getWhatsAppMeta().connectedAt || now,
+            lastHeartbeatAt: now,
+            activeHostKind: detectHostRuntimeKind(),
+            phoneNumber:
+              verification.displayPhoneNumber || settings.whatsappCloudPhoneNumberId || null,
+            pushName: verification.verifiedName || 'WhatsApp Cloud API',
+          });
+        }
+      }
+
+      const latest = store.getSettings();
+      if (latest.whatsappCloudWabaId && latest.whatsappCloudWabaId.replace(/\D/g, '').length >= 5) {
+        const tplSync = await fetchMetaTemplatesStatus(latest, latest.whatsappCloudWabaId);
+        if (tplSync.ok) {
+          store.updateSettings({
+            whatsappCloudTemplateStatuses: tplSync.statuses,
+          });
+        }
+      }
+
+      await store.flushRemote();
+      void this.flushQueuedOrders();
+    } catch {
+      // Non-fatal startup bootstrap error
+    }
+  }
+
   private scheduleAuthBackup(force = false) {
     if (process.env.VERCEL || !store.isPrivateAuthCloudSyncEnabled()) return;
     if (this.authBackupTimer) clearTimeout(this.authBackupTimer);
@@ -312,6 +385,7 @@ class WhatsAppManager {
     if (this.watchdogTimer) clearInterval(this.watchdogTimer);
     this.watchdogTimer = setInterval(() => {
       if (this.manualDisconnect || this.isInitializing) return;
+      if (isWhatsAppCloudActive(store.getSettings())) return;
 
       if (this.status === 'connected' && this.sock) {
         const ws = (this.sock as unknown as { ws?: { readyState?: number; isClosed?: boolean } })?.ws;
@@ -383,8 +457,57 @@ class WhatsAppManager {
   }
 
   getState(): WhatsAppState {
+    const settings = store.getSettings();
     const meta = store.getWhatsAppMeta();
     const hostKind = detectHostRuntimeKind();
+    const cloudConfigured = hasWhatsAppCloudCredentials(settings);
+    const cloudActive = isWhatsAppCloudActive(settings);
+    const cloudFields = {
+      cloudApiConfigured: cloudConfigured,
+      cloudPhoneNumberId: settings.whatsappCloudPhoneNumberId || null,
+      cloudWabaId: settings.whatsappCloudWabaId || null,
+      cloudVerifiedName: settings.whatsappCloudVerifiedName || null,
+      cloudDisplayPhone: settings.whatsappCloudDisplayPhone || null,
+      cloudQualityRating: settings.whatsappCloudQualityRating || null,
+      cloudApiVersion: settings.whatsappCloudApiVersion || 'v21.0',
+      cloudVerifyToken:
+        settings.whatsappCloudVerifyToken || DEFAULT_SETTINGS.whatsappCloudVerifyToken || 'orderpulse_wa_verify',
+      cloudHasAppSecret: Boolean(settings.whatsappCloudAppSecret),
+      cloudTemplateName: settings.whatsappCloudTemplateName || '',
+      cloudTemplateLanguage: settings.whatsappCloudTemplateLanguage || 'en',
+      cloudTemplateStatuses: settings.whatsappCloudTemplateStatuses || {},
+    };
+
+    if (cloudActive) {
+      return {
+        status: 'connected',
+        mode: 'cloud_api',
+        phoneNumber:
+          settings.whatsappCloudDisplayPhone ||
+          meta.phoneNumber ||
+          settings.whatsappCloudPhoneNumberId ||
+          'WhatsApp Cloud API',
+        pushName:
+          settings.whatsappCloudVerifiedName || meta.pushName || 'Official WhatsApp Cloud API',
+        qrDataUrl: null,
+        qrRaw: null,
+        pairingCode: null,
+        isServerless: Boolean(process.env.VERCEL),
+        connectedAt: meta.connectedAt || new Date().toISOString(),
+        lastHeartbeatAt: new Date().toISOString(),
+        reconnectCount: 0,
+        sessionPersisted: true,
+        cloudAuthBackupEnabled: true,
+        volumeMounted: store.isVolumeMounted(),
+        uptimeSeconds: Math.floor((Date.now() - this.bootStartedAtMs) / 1000),
+        remoteSessionActive: false,
+        activeHostKind: hostKind,
+        hostKind,
+        ...cloudFields,
+        lastError: this.lastError,
+      };
+    }
+
     const localRegistered = this.hasSavedAuth() && this.isAuthRegistered();
     const isDifferentActiveHost =
       Boolean(meta.activeHostKind) && meta.activeHostKind !== hostKind;
@@ -393,7 +516,7 @@ class WhatsAppManager {
       (Boolean(process.env.VERCEL) || isDifferentActiveHost);
     return {
       status: this.status,
-      mode: meta.mode,
+      mode: 'baileys_qr',
       phoneNumber: localRegistered || remoteSessionActive ? meta.phoneNumber : null,
       pushName: localRegistered || remoteSessionActive ? meta.pushName : null,
       qrDataUrl: this.qrDataUrl,
@@ -411,8 +534,27 @@ class WhatsAppManager {
       remoteSessionActive,
       activeHostKind: meta.activeHostKind || null,
       hostKind,
+      ...cloudFields,
       lastError: this.lastError,
     };
+  }
+
+  async pauseLocalSocketForCloudApi(): Promise<void> {
+    this.manualDisconnect = true;
+    if (this.reconnectTimer) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+    if (this.conflictRecoveryTimer) {
+      clearTimeout(this.conflictRecoveryTimer);
+      this.conflictRecoveryTimer = null;
+    }
+    await this.closeSocketOnly();
+    this.status = 'disconnected';
+    this.qrDataUrl = null;
+    this.qrRaw = null;
+    this.pairingCode = null;
+    this.lastError = null;
   }
 
   async connect(
@@ -989,7 +1131,7 @@ class WhatsAppManager {
   }
 
   async flushQueuedOrders(): Promise<void> {
-    if (!this.sock || this.status !== 'connected') return;
+    if (!this.isConnected()) return;
     const settings = store.getSettings();
     const queued = store.getQueuedOrders();
     for (const order of queued) {
@@ -1384,6 +1526,74 @@ class WhatsAppManager {
         return store.getOrderById(current.id) || current;
       }
 
+      if (isWhatsAppCloudActive(settings)) {
+        const sent = await sendWhatsAppCloudOrderConfirmation(
+          settings,
+          current,
+          question,
+          [options[0] || 'Confirm Order', options[1] || 'Cancel Order']
+        );
+        if (!sent.ok) {
+          current.pollStatus = 'failed';
+          store.upsertOrder(current);
+          store.appendOrderEvent(current.id, {
+            actor: 'system',
+            message: `WhatsApp Cloud API send error: ${sent.error || 'failed'}`,
+          });
+          await store.flushRemote();
+          return store.getOrderById(current.id) || current;
+        }
+
+        const msgId = sent.messageId || `wamid.${Date.now()}`;
+        const waitingTag = (settings.waitingTag || 'waiting for confirmation').trim();
+        const hasLiveShopify = hasLiveShopifyCredentials(settings);
+        let nextTags = current.shopifyTags;
+        let shopifySynced = true;
+        let tagError: string | undefined;
+
+        if (waitingTag) {
+          nextTags = mergeShopifyTags(current.shopifyTags, waitingTag);
+          if (hasLiveShopify) {
+            const tagRes = await updateShopifyOrderTags(
+              settings,
+              current.shopifyOrderId,
+              nextTags,
+              false
+            );
+            shopifySynced = tagRes.synced;
+            tagError = tagRes.error;
+          }
+        }
+
+        current.whatsappMessageId = msgId;
+        current.whatsappTargetJid = jid;
+        current.whatsappDeliveryStatus = 'sent';
+        current.whatsappDeliveryError = null;
+        current.pollStatus = 'poll_sent';
+        current.pollSentAt = new Date().toISOString();
+        current.shopifyTags = nextTags;
+        current.shopifySynced = shopifySynced || !hasLiveShopify;
+        store.upsertOrder(current);
+        store.appendOrderEvent(current.id, {
+          actor: 'whatsapp',
+          message: sent.usedTemplate
+            ? `WhatsApp Cloud API Utility Template ("${sent.usedTemplate}") confirmation poll sent to ${current.customerPhone}`
+            : `WhatsApp Cloud API interactive confirmation ("${options[0]}" / "${options[1]}") sent to ${current.customerPhone}`,
+        });
+        if (waitingTag) {
+          store.appendOrderEvent(current.id, {
+            actor: 'shopify',
+            message: tagError
+              ? `Local tag set to "${waitingTag}", Shopify sync failed: ${tagError}`
+              : hasLiveShopify
+                ? `Shopify order ${current.orderNumber} tagged with "${waitingTag}" via Admin API`
+                : `Order tagged with "${waitingTag}"`,
+          });
+        }
+        await store.flushRemote();
+        return store.getOrderById(current.id) || current;
+      }
+
       if (this.sock && this.status === 'connected') {
         try {
           let targetJid = jid;
@@ -1520,10 +1730,43 @@ class WhatsAppManager {
         return store.getOrderById(current.id) || current;
       }
 
+      if (isWhatsAppCloudActive(settings)) {
+        const messageText = formatOrderTemplate(
+          settings.trackingMessageTemplate || DEFAULT_SETTINGS.trackingMessageTemplate,
+          current,
+          settings
+        );
+        const sent = await sendWhatsAppCloudLifecycleNotification(
+          settings,
+          current,
+          'order_shipped',
+          messageText
+        );
+        if (!sent.ok) {
+          store.appendOrderEvent(current.id, {
+            actor: 'system',
+            message: `Tracking WhatsApp Cloud API error: ${sent.error || 'failed'}`,
+          });
+          return store.getOrderById(current.id) || current;
+        }
+        current.whatsappTargetJid = targetJid;
+        current.trackingSentAt = new Date().toISOString();
+        current.trackingSentValue = trackingValue;
+        store.upsertOrder(current);
+        store.appendOrderEvent(current.id, {
+          actor: 'whatsapp',
+          message: sent.usedTemplate
+            ? `Shipped & tracking template ("${sent.usedTemplate}") sent via WhatsApp Cloud API to ${current.customerPhone} (${trackingValue})`
+            : `Tracking update sent via WhatsApp Cloud API to ${current.customerPhone} (${trackingValue})`,
+        });
+        await store.flushRemote();
+        return store.getOrderById(current.id) || current;
+      }
+
       if (!this.sock || this.status !== 'connected') {
         store.appendOrderEvent(current.id, {
           actor: 'system',
-          message: 'WhatsApp QR not linked yet — connect WhatsApp to send tracking update.',
+          message: 'WhatsApp not linked yet — connect WhatsApp QR or Cloud API to send tracking update.',
         });
         return store.getOrderById(current.id) || current;
       }
@@ -1564,6 +1807,131 @@ class WhatsAppManager {
     } finally {
       this.inFlightTracking.delete(order.id);
     }
+  }
+
+  private async sendLifecycleStageNotice(
+    order: OrderRecord,
+    stage: 'out_for_delivery' | 'order_delivered' | 'order_cancelled'
+  ): Promise<OrderRecord> {
+    const lockKey = `${stage}:${order.id}`;
+    if (this.inFlightLifecycle.has(lockKey)) {
+      return store.getOrderById(order.id) || order;
+    }
+
+    this.inFlightLifecycle.add(lockKey);
+    try {
+      const current = store.getOrderById(order.id) || order;
+      const settings = store.getSettings();
+
+      if (stage === 'out_for_delivery' && current.outForDeliverySentAt) return current;
+      if (stage === 'order_delivered' && current.deliveredNoticeSentAt) return current;
+      if (stage === 'order_cancelled' && current.cancelNoticeSentAt) return current;
+
+      const phoneJid = normalizePhoneToWhatsAppJid(
+        current.customerPhone,
+        settings.defaultCountryCode
+      );
+      let targetJid = current.whatsappTargetJid || phoneJid;
+      if (!targetJid) return current;
+
+      const templateStr =
+        stage === 'out_for_delivery'
+          ? settings.outForDeliveryMessageTemplate ||
+            DEFAULT_SETTINGS.outForDeliveryMessageTemplate ||
+            'Hi {{customer_name}}, your order {{order_number}} from {{shop_name}} is out for delivery today!'
+          : stage === 'order_delivered'
+            ? settings.deliveredMessageTemplate ||
+              DEFAULT_SETTINGS.deliveredMessageTemplate ||
+              'Hi {{customer_name}}, your order {{order_number}} from {{shop_name}} has been delivered!'
+            : settings.cancelReplyMessage || DEFAULT_SETTINGS.cancelReplyMessage;
+
+      const fallbackText = formatOrderTemplate(templateStr, current, settings);
+      const stageLabel =
+        stage === 'out_for_delivery'
+          ? 'Out for Delivery'
+          : stage === 'order_delivered'
+            ? 'Delivered'
+            : 'Order Cancelled';
+
+      if (isWhatsAppCloudActive(settings)) {
+        const sent = await sendWhatsAppCloudLifecycleNotification(
+          settings,
+          current,
+          stage,
+          fallbackText
+        );
+        if (!sent.ok) {
+          store.appendOrderEvent(current.id, {
+            actor: 'system',
+            message: `${stageLabel} WhatsApp Cloud API error: ${sent.error || 'failed'}`,
+          });
+          return store.getOrderById(current.id) || current;
+        }
+        const now = new Date().toISOString();
+        current.whatsappTargetJid = targetJid;
+        if (stage === 'out_for_delivery') current.outForDeliverySentAt = now;
+        if (stage === 'order_delivered') current.deliveredNoticeSentAt = now;
+        if (stage === 'order_cancelled') current.cancelNoticeSentAt = now;
+        store.upsertOrder(current);
+        store.appendOrderEvent(current.id, {
+          actor: 'whatsapp',
+          message: sent.usedTemplate
+            ? `${stageLabel} notification ("${sent.usedTemplate}") sent via WhatsApp Cloud API to ${current.customerPhone}`
+            : `${stageLabel} notification sent via WhatsApp Cloud API to ${current.customerPhone}`,
+        });
+        await store.flushRemote();
+        return store.getOrderById(current.id) || current;
+      }
+
+      if (!this.sock || this.status !== 'connected') {
+        return current;
+      }
+
+      if (phoneJid) {
+        try {
+          const check = await this.sock.onWhatsApp(phoneJid);
+          if (Array.isArray(check) && check[0]?.jid) {
+            targetJid = check[0].jid;
+          }
+        } catch {
+          // Keep existing JID
+        }
+      }
+
+      await this.sock.sendMessage(targetJid, { text: fallbackText });
+      const now = new Date().toISOString();
+      current.whatsappTargetJid = targetJid;
+      if (stage === 'out_for_delivery') current.outForDeliverySentAt = now;
+      if (stage === 'order_delivered') current.deliveredNoticeSentAt = now;
+      if (stage === 'order_cancelled') current.cancelNoticeSentAt = now;
+      store.upsertOrder(current);
+      store.appendOrderEvent(current.id, {
+        actor: 'whatsapp',
+        message: `${stageLabel} WhatsApp notification sent to ${current.customerPhone}`,
+      });
+      await store.flushRemote();
+      return store.getOrderById(current.id) || current;
+    } catch (err) {
+      store.appendOrderEvent(order.id, {
+        actor: 'system',
+        message: `Lifecycle WhatsApp send error (${stage}): ${err instanceof Error ? err.message : 'failed'}`,
+      });
+      return store.getOrderById(order.id) || order;
+    } finally {
+      this.inFlightLifecycle.delete(lockKey);
+    }
+  }
+
+  async dispatchOutForDeliveryMessage(order: OrderRecord): Promise<OrderRecord> {
+    return this.sendLifecycleStageNotice(order, 'out_for_delivery');
+  }
+
+  async dispatchDeliveredMessage(order: OrderRecord): Promise<OrderRecord> {
+    return this.sendLifecycleStageNotice(order, 'order_delivered');
+  }
+
+  async dispatchOrderCancelledNotice(order: OrderRecord): Promise<OrderRecord> {
+    return this.sendLifecycleStageNotice(order, 'order_cancelled');
   }
 
   async applyVoteToOrder(
@@ -1652,8 +2020,48 @@ class WhatsAppManager {
     }
     await store.flushRemote();
 
-    if (
-      (channel === 'whatsapp_poll' || channel === 'whatsapp_text') &&
+    const shouldNotifyCustomerStatus =
+      channel === 'whatsapp_poll' ||
+      channel === 'whatsapp_text' ||
+      (channel === 'manual' && settings.autoSendOrderStatusNotifications !== false);
+
+    const alreadySentNotice =
+      resolution.decision === 'confirm'
+        ? Boolean(order.confirmNoticeSentAt)
+        : Boolean(order.cancelNoticeSentAt);
+
+    if (shouldNotifyCustomerStatus && !alreadySentNotice && isWhatsAppCloudActive(settings)) {
+      const replyTemplate =
+        resolution.decision === 'confirm'
+          ? settings.confirmReplyMessage || DEFAULT_SETTINGS.confirmReplyMessage
+          : settings.cancelReplyMessage || DEFAULT_SETTINGS.cancelReplyMessage;
+      const replyText = formatOrderTemplate(replyTemplate, order, settings);
+      const sent = await sendWhatsAppCloudLifecycleNotification(
+        settings,
+        order,
+        resolution.decision === 'confirm' ? 'order_confirmed' : 'order_cancelled',
+        replyText
+      );
+      if (sent.ok) {
+        const now = new Date().toISOString();
+        if (resolution.decision === 'confirm') order.confirmNoticeSentAt = now;
+        else order.cancelNoticeSentAt = now;
+        store.upsertOrder(order);
+        store.appendOrderEvent(order.id, {
+          actor: 'whatsapp',
+          message: sent.usedTemplate
+            ? resolution.decision === 'confirm'
+              ? `Order Confirmed template ("${sent.usedTemplate}") sent via WhatsApp Cloud API to ${order.customerPhone}`
+              : `Order Cancelled template ("${sent.usedTemplate}") sent via WhatsApp Cloud API to ${order.customerPhone}`
+            : resolution.decision === 'confirm'
+              ? `Confirmation WhatsApp Cloud API message sent to ${order.customerPhone}`
+              : `Cancellation WhatsApp Cloud API message sent to ${order.customerPhone}`,
+        });
+        await store.flushRemote();
+      }
+    } else if (
+      shouldNotifyCustomerStatus &&
+      !alreadySentNotice &&
       this.sock &&
       this.status === 'connected'
     ) {
@@ -1685,6 +2093,10 @@ class WhatsAppManager {
         }
 
         if (sentOk) {
+          const now = new Date().toISOString();
+          if (resolution.decision === 'confirm') order.confirmNoticeSentAt = now;
+          else order.cancelNoticeSentAt = now;
+          store.upsertOrder(order);
           store.appendOrderEvent(order.id, {
             actor: 'whatsapp',
             message:

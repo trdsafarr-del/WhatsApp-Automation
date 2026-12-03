@@ -20,10 +20,25 @@ export const DEFAULT_SETTINGS: AppSettings = {
   shopifyAccessToken: '',
   shopifyWebhookSecret: '',
   whatsappMode: 'baileys_qr',
+  whatsappCloudPhoneNumberId: '',
+  whatsappCloudWabaId: '',
+  whatsappCloudAccessToken: '',
+  whatsappCloudVerifyToken: 'orderpulse_wa_verify',
+  whatsappCloudAppSecret: '',
+  whatsappCloudApiVersion: 'v21.0',
+  whatsappCloudTemplateName: '',
+  whatsappCloudTemplateLanguage: 'en',
+  whatsappCloudVerifiedName: '',
+  whatsappCloudDisplayPhone: '',
+  whatsappCloudQualityRating: '',
+  whatsappCloudTemplateStatuses: {},
   defaultCountryCode: '91',
   autoSendPollOnNewOrder: true,
   autoCancelInShopify: true,
   autoSendTrackingMessage: true,
+  autoSendOrderStatusNotifications: true,
+  autoSendOutForDeliveryMessage: true,
+  autoSendDeliveredMessage: true,
   pollMessageTemplate:
     'Hi {{customer_name}}, thank you for your order {{order_number}} ({{total_price}}) at {{shop_name}} for {{items_summary}}. Please tap an option below to confirm or cancel your order:',
   confirmOptionLabel: 'Confirm Order',
@@ -37,6 +52,10 @@ export const DEFAULT_SETTINGS: AppSettings = {
     'Your order {{order_number}} at {{shop_name}} has been cancelled as requested. Let us know if you need any help.',
   trackingMessageTemplate:
     'Hi {{customer_name}}, your order {{order_number}} at {{shop_name}} has been shipped{{tracking_company_phrase}}! Track your order here: {{tracking_link}}',
+  outForDeliveryMessageTemplate:
+    'Hi {{customer_name}}, your order {{order_number}} from {{shop_name}} is out for delivery today{{tracking_company_phrase}}! Tracking ID: {{tracking_number}}. Please keep your phone handy.',
+  deliveredMessageTemplate:
+    'Hi {{customer_name}}, your order {{order_number}} from {{shop_name}} has been delivered! Thank you for shopping with us. Reply anytime if you need help.',
   syncStartDate: '2026-11-13',
   delhiveryApiToken: '',
   delhiveryPickupPincode: '',
@@ -566,6 +585,66 @@ export function shouldAutoSendTracking(
 }
 
 /**
+ * Determines whether an order transitioning to Out for Delivery should notify the customer on WhatsApp.
+ * Prevents duplicate sends and avoids spamming historical orders imported for the first time.
+ */
+export function shouldAutoSendOutForDelivery(
+  prevOrder: Pick<OrderRecord, 'shipmentStatus' | 'outForDeliverySentAt'> | undefined,
+  nextOrder: Pick<
+    OrderRecord,
+    'shipmentStatus' | 'outForDeliverySentAt' | 'customerPhone' | 'fulfilledAt' | 'createdAt'
+  >,
+  settings: Pick<AppSettings, 'autoSendOutForDeliveryMessage'>,
+  nowMs = Date.now()
+): boolean {
+  if (settings.autoSendOutForDeliveryMessage === false) return false;
+  if (!nextOrder.customerPhone?.trim()) return false;
+  if (nextOrder.outForDeliverySentAt || prevOrder?.outForDeliverySentAt) return false;
+
+  const nextStatus = (nextOrder.shipmentStatus || '').trim().toLowerCase();
+  if (nextStatus !== 'out_for_delivery') return false;
+
+  if (prevOrder) {
+    const prevStatus = (prevOrder.shipmentStatus || '').trim().toLowerCase();
+    return prevStatus !== 'out_for_delivery';
+  }
+
+  const refMs = Date.parse(nextOrder.fulfilledAt || nextOrder.createdAt);
+  if (!Number.isFinite(refMs)) return false;
+  return nowMs - refMs <= 72 * 60 * 60 * 1000;
+}
+
+/**
+ * Determines whether an order transitioning to Delivered should notify the customer on WhatsApp.
+ * Prevents duplicate sends and avoids spamming historical delivered orders on first import.
+ */
+export function shouldAutoSendDelivered(
+  prevOrder: Pick<OrderRecord, 'shipmentStatus' | 'deliveredNoticeSentAt'> | undefined,
+  nextOrder: Pick<
+    OrderRecord,
+    'shipmentStatus' | 'deliveredNoticeSentAt' | 'customerPhone' | 'deliveredAt' | 'fulfilledAt' | 'createdAt'
+  >,
+  settings: Pick<AppSettings, 'autoSendDeliveredMessage'>,
+  nowMs = Date.now()
+): boolean {
+  if (settings.autoSendDeliveredMessage === false) return false;
+  if (!nextOrder.customerPhone?.trim()) return false;
+  if (nextOrder.deliveredNoticeSentAt || prevOrder?.deliveredNoticeSentAt) return false;
+
+  const nextStatus = (nextOrder.shipmentStatus || '').trim().toLowerCase();
+  if (nextStatus !== 'delivered') return false;
+
+  if (prevOrder) {
+    const prevStatus = (prevOrder.shipmentStatus || '').trim().toLowerCase();
+    return prevStatus !== 'delivered';
+  }
+
+  const refMs = Date.parse(nextOrder.deliveredAt || nextOrder.fulfilledAt || nextOrder.createdAt);
+  if (!Number.isFinite(refMs)) return false;
+  return nowMs - refMs <= 48 * 60 * 60 * 1000;
+}
+
+/**
  * Classifies whether a WhatsApp send error is transient (socket drop / timeout / reconnect)
  * so the order remains queued for automatic retry rather than permanently failing.
  */
@@ -767,6 +846,7 @@ export function formatWhatsAppHostLabel(hostKind?: string | null): string | null
 export function getWhatsAppDisplayState(
   whatsapp: {
     status: string;
+    mode?: string;
     phoneNumber?: string | null;
     connectedAt?: string | null;
     lastHeartbeatAt?: string | null;
@@ -779,6 +859,7 @@ export function getWhatsAppDisplayState(
   },
   nowMs = Date.now()
 ): WhatsAppDisplaySummary {
+  const isCloudApi = whatsapp.mode === 'cloud_api';
   const isLocalConnected = whatsapp.status === 'connected';
   const hasRemoteMeta = Boolean(
     whatsapp.remoteSessionActive || (whatsapp.connectedAt && whatsapp.phoneNumber)
@@ -789,9 +870,10 @@ export function getWhatsAppDisplayState(
       whatsapp.activeHostKind !== whatsapp.hostKind
   );
   const isMirrorHost = Boolean(
-    whatsapp.isServerless ||
-      isDifferentActiveHost ||
-      (!whatsapp.hostKind && Boolean(whatsapp.remoteSessionActive))
+    !isCloudApi &&
+      (whatsapp.isServerless ||
+        isDifferentActiveHost ||
+        (!whatsapp.hostKind && Boolean(whatsapp.remoteSessionActive)))
   );
   const isRemoteLinked =
     isMirrorHost && !isLocalConnected && hasRemoteMeta && Boolean(whatsapp.phoneNumber);
@@ -802,13 +884,19 @@ export function getWhatsAppDisplayState(
     ? formatWhatsAppHostLabel(whatsapp.activeHostKind) || 'Host'
     : null;
 
-  const isQrReady = whatsapp.status === 'qr_ready' && Boolean(whatsapp.qrDataUrl);
+  const isQrReady = !isCloudApi && whatsapp.status === 'qr_ready' && Boolean(whatsapp.qrDataUrl);
   const isConnecting = whatsapp.status === 'connecting';
   const isSavedButPaused =
-    !isLinked && !isQrReady && !isConnecting && Boolean(whatsapp.sessionPersisted || hasRemoteMeta);
+    !isCloudApi &&
+    !isLinked &&
+    !isQrReady &&
+    !isConnecting &&
+    Boolean(whatsapp.sessionPersisted || hasRemoteMeta);
 
   const statusLabel = isLocalConnected
-    ? 'Connected · 24/7 Active'
+    ? isCloudApi
+      ? 'Connected · Official Cloud API'
+      : 'Connected · 24/7 Active'
     : isRemoteLinked
       ? isHostLive
         ? 'Connected on Host · Live'
@@ -822,7 +910,9 @@ export function getWhatsAppDisplayState(
             : 'Not Linked';
 
   const sidebarLabel = isLocalConnected
-    ? 'Connected'
+    ? isCloudApi
+      ? 'Cloud API'
+      : 'Connected'
     : isRemoteLinked
       ? isHostLive
         ? 'Connected (Host)'
@@ -836,9 +926,11 @@ export function getWhatsAppDisplayState(
             : 'Unlinked';
 
   const persistenceLabel = isLocalConnected
-    ? whatsapp.sessionPersisted
-      ? 'Saved (Auto-Restore on Boot)'
-      : 'Active in Memory'
+    ? isCloudApi
+      ? 'Official Meta Cloud API (24/7 Serverless)'
+      : whatsapp.sessionPersisted
+        ? 'Saved (Auto-Restore on Boot)'
+        : 'Active in Memory'
     : isRemoteLinked
       ? `Live Synced via Firebase RTDB (${remoteHostLabel} Active)`
       : isSavedButPaused
@@ -1852,6 +1944,14 @@ export function mergeProgressedOrderRecords(
     trackingCompany: winner.trackingCompany || loser.trackingCompany || '',
     trackingSentAt: winner.trackingSentAt || loser.trackingSentAt || null,
     trackingSentValue: winner.trackingSentValue || loser.trackingSentValue || null,
+    whatsappDeliveryStatus:
+      winner.whatsappDeliveryStatus || loser.whatsappDeliveryStatus || null,
+    whatsappDeliveryError:
+      winner.whatsappDeliveryError || loser.whatsappDeliveryError || null,
+    confirmNoticeSentAt: winner.confirmNoticeSentAt || loser.confirmNoticeSentAt || null,
+    cancelNoticeSentAt: winner.cancelNoticeSentAt || loser.cancelNoticeSentAt || null,
+    outForDeliverySentAt: winner.outForDeliverySentAt || loser.outForDeliverySentAt || null,
+    deliveredNoticeSentAt: winner.deliveredNoticeSentAt || loser.deliveredNoticeSentAt || null,
     destinationPincode: winner.destinationPincode || loser.destinationPincode || '',
     orderWeightGrams: winner.orderWeightGrams || loser.orderWeightGrams,
     delhiveryShippingCost:

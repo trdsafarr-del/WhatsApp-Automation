@@ -124,6 +124,7 @@ export function isPublicApiPath(pathname: string): boolean {
     return true;
   }
   if (clean.startsWith('/api/webhooks/shopify/')) return true;
+  if (clean === '/api/webhooks/whatsapp/cloud') return true;
   if (clean === '/api/shopify-proxy' || clean.startsWith('/api/shopify-proxy/')) return true;
   if (
     clean === '/api/storefront/widget.js' ||

@@ -80,7 +80,65 @@ function ensureDataDir() {
   }
 }
 
+function readWhatsAppCloudEnv(env: NodeJS.ProcessEnv) {
+  const phoneNumberId = readCleanEnvVar(env, [
+    'WHATSAPP_CLOUD_PHONE_NUMBER_ID',
+    'WHATSAPP_PHONE_NUMBER_ID',
+    'META_PHONE_NUMBER_ID',
+  ]).replace(/\D/g, '');
+  const wabaId = readCleanEnvVar(env, [
+    'WHATSAPP_CLOUD_WABA_ID',
+    'WHATSAPP_WABA_ID',
+    'WHATSAPP_BUSINESS_ACCOUNT_ID',
+    'META_WABA_ID',
+  ]).replace(/\D/g, '');
+  const accessToken = readCleanEnvVar(env, [
+    'WHATSAPP_CLOUD_ACCESS_TOKEN',
+    'WHATSAPP_ACCESS_TOKEN',
+    'WHATSAPP_API_TOKEN',
+    'META_WHATSAPP_TOKEN',
+  ]);
+  const verifyToken = readCleanEnvVar(env, [
+    'WHATSAPP_CLOUD_VERIFY_TOKEN',
+    'WHATSAPP_VERIFY_TOKEN',
+    'META_VERIFY_TOKEN',
+  ]);
+  const appSecret = readCleanEnvVar(env, [
+    'WHATSAPP_CLOUD_APP_SECRET',
+    'WHATSAPP_APP_SECRET',
+    'META_APP_SECRET',
+  ]);
+  const apiVersion = readCleanEnvVar(env, [
+    'WHATSAPP_CLOUD_API_VERSION',
+    'WHATSAPP_API_VERSION',
+  ]);
+  return {
+    phoneNumberId,
+    wabaId,
+    accessToken,
+    verifyToken,
+    appSecret,
+    apiVersion,
+    hasEnvCredentials: phoneNumberId.length >= 5 && accessToken.length >= 16,
+  };
+}
+
 function hydrateEnvDefaults(settings: AppSettings): AppSettings {
+  const waEnv = readWhatsAppCloudEnv(process.env);
+  const resolvedPhoneId = settings.whatsappCloudPhoneNumberId || waEnv.phoneNumberId || '';
+  const resolvedWabaId = settings.whatsappCloudWabaId || waEnv.wabaId || '';
+  const resolvedAccessToken = settings.whatsappCloudAccessToken || waEnv.accessToken || '';
+  const hasAnyCloudCreds =
+    resolvedPhoneId.replace(/\D/g, '').length >= 5 && resolvedAccessToken.trim().length >= 16;
+
+  // Auto-activate WhatsApp Cloud API whenever Secrets/env credentials exist (unless user explicitly switched back to QR)
+  const resolvedWhatsappMode: AppSettings['whatsappMode'] =
+    settings.whatsappMode === 'cloud_api'
+      ? 'cloud_api'
+      : !settings.whatsappCloudExplicitlyDisabled && (waEnv.hasEnvCredentials || hasAnyCloudCreds)
+        ? 'cloud_api'
+        : 'baileys_qr';
+
   return {
     ...DEFAULT_SETTINGS,
     ...settings,
@@ -96,6 +154,20 @@ function hydrateEnvDefaults(settings: AppSettings): AppSettings {
       settings.shopifyAccessToken || process.env.SHOPIFY_ACCESS_TOKEN || '',
     shopifyWebhookSecret:
       settings.shopifyWebhookSecret || process.env.SHOPIFY_WEBHOOK_SECRET || '',
+    whatsappMode: resolvedWhatsappMode,
+    whatsappCloudPhoneNumberId: resolvedPhoneId,
+    whatsappCloudWabaId: resolvedWabaId,
+    whatsappCloudAccessToken: resolvedAccessToken,
+    whatsappCloudVerifyToken:
+      settings.whatsappCloudVerifyToken ||
+      waEnv.verifyToken ||
+      DEFAULT_SETTINGS.whatsappCloudVerifyToken,
+    whatsappCloudAppSecret:
+      settings.whatsappCloudAppSecret || waEnv.appSecret || '',
+    whatsappCloudApiVersion:
+      settings.whatsappCloudApiVersion ||
+      waEnv.apiVersion ||
+      DEFAULT_SETTINGS.whatsappCloudApiVersion,
     syncStartDate:
       settings.syncStartDate || process.env.SYNC_START_DATE || DEFAULT_SETTINGS.syncStartDate,
     delhiveryApiToken:
@@ -442,12 +514,20 @@ class PersistentStore {
 
   private buildRtdbDeltaPatch(rev: string): Record<string, unknown> {
     const patch: Record<string, unknown> = {};
+    const {
+      whatsappCloudAccessToken: _waToken,
+      whatsappCloudAppSecret: _waSecret,
+      ...safeRtdbSettings
+    } = this.state.settings;
     const configNode = stripUndefinedDeep({
-      settings: { ...this.state.settings },
+      settings: safeRtdbSettings,
       storefrontConfig: { ...this.state.storefrontConfig },
       geoSeoConfig: { ...this.state.geoSeoConfig },
       whatsappMeta: {
-        mode: this.state.whatsappMeta.mode || 'baileys_qr',
+        mode:
+          this.state.settings.whatsappMode === 'cloud_api'
+            ? 'cloud_api'
+            : this.state.whatsappMeta.mode || 'baileys_qr',
         connectedAt: this.state.whatsappMeta.connectedAt || null,
         lastHeartbeatAt: null,
         activeHostKind: this.state.whatsappMeta.activeHostKind || null,
@@ -813,7 +893,8 @@ class PersistentStore {
             const mergedSettings = hydrateEnvDefaults({
               ...DEFAULT_SETTINGS,
               ...(parsed.settings || {}),
-              whatsappMode: 'baileys_qr',
+              whatsappMode:
+                parsed.settings?.whatsappMode === 'cloud_api' ? 'cloud_api' : 'baileys_qr',
             });
             const remoteOrders = Array.isArray(parsed.orders)
               ? parsed.orders.filter(
@@ -885,7 +966,11 @@ class PersistentStore {
               storefrontConfig: mergedStorefrontConfig,
               geoSeoConfig: mergedGeoSeoConfig,
               whatsappMeta: {
-                mode: 'baileys_qr',
+                mode:
+                  parsed.whatsappMeta?.mode === 'cloud_api' ||
+                  mergedSettings.whatsappMode === 'cloud_api'
+                    ? 'cloud_api'
+                    : 'baileys_qr',
                 connectedAt: parsed.whatsappMeta?.connectedAt || null,
                 lastHeartbeatAt: bestHeartbeatAt,
                 activeHostKind: bestHostKind,
@@ -950,7 +1035,8 @@ class PersistentStore {
       const mergedSettings = hydrateEnvDefaults({
         ...DEFAULT_SETTINGS,
         ...(parsed.settings || {}),
-        whatsappMode: 'baileys_qr',
+        whatsappMode:
+          parsed.settings?.whatsappMode === 'cloud_api' ? 'cloud_api' : 'baileys_qr',
       });
       const nonSeedOrders = Array.isArray(parsed.orders)
         ? parsed.orders.filter(
@@ -974,7 +1060,10 @@ class PersistentStore {
           ...(parsed.geoSeoConfig || {}),
         },
         whatsappMeta: {
-          mode: 'baileys_qr',
+          mode:
+            parsed.whatsappMeta?.mode === 'cloud_api' || mergedSettings.whatsappMode === 'cloud_api'
+              ? 'cloud_api'
+              : 'baileys_qr',
           connectedAt: parsed.whatsappMeta?.connectedAt || null,
           lastHeartbeatAt: parsed.whatsappMeta?.lastHeartbeatAt || null,
           activeHostKind: parsed.whatsappMeta?.activeHostKind || null,
@@ -1666,7 +1755,57 @@ class PersistentStore {
           this.state.settings.shopifyAccessToken || payload.settings.shopifyAccessToken || '',
         shopifyWebhookSecret:
           this.state.settings.shopifyWebhookSecret || payload.settings.shopifyWebhookSecret || '',
-        whatsappMode: 'baileys_qr',
+        whatsappCloudPhoneNumberId:
+          this.state.settings.whatsappCloudPhoneNumberId ||
+          payload.settings.whatsappCloudPhoneNumberId ||
+          '',
+        whatsappCloudWabaId:
+          this.state.settings.whatsappCloudWabaId ||
+          payload.settings.whatsappCloudWabaId ||
+          '',
+        whatsappCloudAccessToken:
+          this.state.settings.whatsappCloudAccessToken ||
+          payload.settings.whatsappCloudAccessToken ||
+          '',
+        whatsappCloudVerifyToken:
+          this.state.settings.whatsappCloudVerifyToken ||
+          payload.settings.whatsappCloudVerifyToken ||
+          DEFAULT_SETTINGS.whatsappCloudVerifyToken,
+        whatsappCloudAppSecret:
+          this.state.settings.whatsappCloudAppSecret ||
+          payload.settings.whatsappCloudAppSecret ||
+          '',
+        whatsappCloudApiVersion:
+          this.state.settings.whatsappCloudApiVersion ||
+          payload.settings.whatsappCloudApiVersion ||
+          DEFAULT_SETTINGS.whatsappCloudApiVersion,
+        whatsappCloudVerifiedName:
+          this.state.settings.whatsappCloudVerifiedName ||
+          payload.settings.whatsappCloudVerifiedName ||
+          '',
+        whatsappCloudDisplayPhone:
+          this.state.settings.whatsappCloudDisplayPhone ||
+          payload.settings.whatsappCloudDisplayPhone ||
+          '',
+        whatsappCloudQualityRating:
+          this.state.settings.whatsappCloudQualityRating ||
+          payload.settings.whatsappCloudQualityRating ||
+          '',
+        whatsappCloudExplicitlyDisabled:
+          this.state.settings.whatsappMode === 'cloud_api'
+            ? false
+            : payload.settings.whatsappCloudExplicitlyDisabled ??
+              this.state.settings.whatsappCloudExplicitlyDisabled ??
+              false,
+        whatsappCloudTemplateStatuses: {
+          ...(payload.settings.whatsappCloudTemplateStatuses || {}),
+          ...(this.state.settings.whatsappCloudTemplateStatuses || {}),
+        },
+        whatsappMode:
+          this.state.settings.whatsappMode === 'cloud_api' ||
+          payload.settings.whatsappMode === 'cloud_api'
+            ? 'cloud_api'
+            : this.state.settings.whatsappMode || payload.settings.whatsappMode || 'baileys_qr',
       });
       this.state.settings = mergedSettings;
       restoredSettings = hasConfiguredShopify(mergedSettings);
