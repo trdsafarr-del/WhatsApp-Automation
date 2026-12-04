@@ -19,6 +19,7 @@ import {
   Truck,
   X,
   XCircle,
+  ShieldAlert,
 } from 'lucide-react';
 import {
   getDispatchStatusInfo,
@@ -33,6 +34,7 @@ import {
 } from '../lib/orderRules';
 import { exportOrdersToPdf } from '../lib/exportOrdersPdf';
 import type { AppSettings, OrderMetrics, OrderRecord, PollStatus } from '../lib/types';
+import { WhatsAppChatCard } from './WhatsAppChatCard';
 
 export interface RemarkSaveResult {
   ok: boolean;
@@ -46,12 +48,14 @@ interface OrdersViewProps {
   settings: AppSettings;
   selectedOrderId: string | null;
   onSelectOrder: (id: string) => void;
-  onVoteOrder: (orderId: string, option: string) => Promise<void>;
+  onVoteOrder: (orderId: string, option: string, reason?: string) => Promise<void>;
   onResendPoll: (orderId: string) => Promise<void>;
   onSendTracking: (orderId: string) => Promise<void>;
   onSaveRemark: (orderId: string, remark: string) => Promise<RemarkSaveResult>;
   onCancelInShopify?: (
-    orderId: string
+    orderId: string,
+    reason?: string,
+    refund?: boolean
   ) => Promise<{ ok: boolean; alreadyCancelled?: boolean; error?: string }>;
   onSyncShopify: () => Promise<void>;
   onOpenSettings: () => void;
@@ -213,6 +217,15 @@ export function OrdersView({
   const [remarkDraft, setRemarkDraft] = useState('');
   const [remarkSaving, setRemarkSaving] = useState(false);
   const [remarkModalError, setRemarkModalError] = useState<string | null>(null);
+
+  const [cancelModalOrder, setCancelModalOrder] = useState<OrderRecord | null>(null);
+  const [cancelReasonPreset, setCancelReasonPreset] = useState<string>(
+    'Customer unreachable / phone switched off'
+  );
+  const [cancelCustomReason, setCancelCustomReason] = useState('');
+  const [cancelRefundPrepaid, setCancelRefundPrepaid] = useState(true);
+  const [cancelSaving, setCancelSaving] = useState(false);
+  const [cancelModalError, setCancelModalError] = useState<string | null>(null);
 
   const readyToDispatchCount = useMemo(
     () => orders.filter(isOrderReadyToDispatch).length,
@@ -397,21 +410,72 @@ export function OrdersView({
     }, 5000);
   };
 
-  const handleCancelInShopifyClick = async (order: OrderRecord) => {
-    if (!onCancelInShopify) return;
-    const result = await onCancelInShopify(order.id);
-    const msg = result.ok
-      ? result.alreadyCancelled
-        ? `Order ${order.orderNumber} is already cancelled in Shopify.`
-        : `Order ${order.orderNumber} cancelled in Shopify (inventory restocked).`
-      : `Could not cancel ${order.orderNumber} in Shopify: ${result.error || 'unknown error'}`;
-    setRemarkFeedback({
-      type: result.ok ? 'success' : 'warning',
-      text: msg,
-    });
-    window.setTimeout(() => {
-      setRemarkFeedback((prev) => (prev?.text === msg ? null : prev));
-    }, 6000);
+  const openCancelModal = (order: OrderRecord) => {
+    setCancelModalOrder(order);
+    setCancelReasonPreset('Customer unreachable / phone switched off');
+    setCancelCustomReason('');
+    setCancelRefundPrepaid(true);
+    setCancelModalError(null);
+  };
+
+  const closeCancelModal = () => {
+    if (cancelSaving) return;
+    setCancelModalOrder(null);
+    setCancelModalError(null);
+  };
+
+  const handleConfirmCancelWithReason = async () => {
+    if (!cancelModalOrder) return;
+    const resolvedReason = (
+      cancelReasonPreset === 'Other reason (enter note below)'
+        ? cancelCustomReason.trim()
+        : cancelCustomReason.trim()
+        ? `${cancelReasonPreset} · ${cancelCustomReason.trim()}`
+        : cancelReasonPreset
+    ).trim();
+
+    if (!resolvedReason) {
+      setCancelModalError('Please select or enter a cancellation reason.');
+      return;
+    }
+
+    setCancelSaving(true);
+    setCancelModalError(null);
+
+    try {
+      if (onCancelInShopify) {
+        const result = await onCancelInShopify(
+          cancelModalOrder.id,
+          resolvedReason,
+          cancelRefundPrepaid
+        );
+        if (!result.ok) {
+          setCancelModalError(result.error || 'Shopify rejected cancellation.');
+          setCancelSaving(false);
+          return;
+        }
+      } else {
+        await onVoteOrder(cancelModalOrder.id, settings.cancelOptionLabel, resolvedReason);
+      }
+
+      const orderNum = cancelModalOrder.orderNumber;
+      setCancelModalOrder(null);
+      setCancelSaving(false);
+      setRemarkFeedback({
+        type: 'success',
+        text: `Order #${orderNum} cancelled. Reason: "${resolvedReason}".`,
+      });
+      window.setTimeout(() => {
+        setRemarkFeedback(null);
+      }, 5000);
+    } catch {
+      setCancelModalError('Network error while cancelling order.');
+      setCancelSaving(false);
+    }
+  };
+
+  const handleCancelInShopifyClick = (order: OrderRecord) => {
+    openCancelModal(order);
   };
 
   const renderInspectorPanel = (order: OrderRecord, isMobileSheet = false) => (
@@ -440,7 +504,7 @@ export function OrdersView({
               : 'text-slate-400 hover:text-slate-100'
           }`}
         >
-          Details &amp; Poll
+          Details &amp; WhatsApp Chat
         </button>
         <button
           type="button"
@@ -579,9 +643,9 @@ export function OrdersView({
             </div>
 
             {(order.pollStatus === 'cancelled_by_user' || order.shopifyCancelledAt) && (
-              <div className="flex flex-col gap-2 rounded-lg border border-slate-800 bg-slate-950/70 p-3">
+              <div className="flex flex-col gap-2 rounded-lg border border-rose-500/30 bg-rose-950/40 p-3">
                 <div className="flex items-center justify-between gap-3">
-                  <span className="text-xs font-medium text-slate-400">Shopify Order Status</span>
+                  <span className="text-xs font-medium text-rose-300">Shopify Order Status</span>
                   {order.shopifyCancelledAt ? (
                     <span
                       data-testid={
@@ -604,47 +668,63 @@ export function OrdersView({
                     </span>
                   )}
                 </div>
+
+                {order.cancellationReason && (
+                  <div className="rounded-lg border border-rose-500/40 bg-rose-950/70 p-2.5 text-xs text-rose-100">
+                    <span className="font-semibold text-rose-300">Reason:</span>{' '}
+                    <span>{order.cancellationReason}</span>
+                  </div>
+                )}
+
                 {!order.shopifyCancelledAt && onCancelInShopify && (
                   <button
                     type="button"
                     disabled={busyOrderId === order.id}
-                    onClick={() => void handleCancelInShopifyClick(order)}
+                    onClick={() => void openCancelModal(order)}
                     className="inline-flex min-h-[38px] w-full items-center justify-center gap-1.5 rounded-lg border border-rose-500/45 bg-rose-600/90 px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-rose-500 disabled:opacity-50"
                   >
                     <XCircle className="h-3.5 w-3.5" aria-hidden="true" />
-                    {busyOrderId === order.id ? 'Cancelling in Shopify...' : 'Cancel in Shopify Now'}
+                    {busyOrderId === order.id ? 'Cancelling in Shopify...' : 'Cancel in Shopify (Reason Required)'}
                   </button>
                 )}
               </div>
             )}
           </div>
 
+          {/* Realtime WhatsApp Conversation & Poll Tracker Card */}
+          <div className="mt-4">
+            <WhatsAppChatCard
+              order={order}
+              settings={settings}
+              onResendPoll={onResendPoll}
+              onSendTracking={onSendTracking}
+              onOpenCancelModal={openCancelModal}
+              onConfirmOrder={(ord) => void onVoteOrder(ord.id, settings.confirmOptionLabel)}
+              busyOrderId={busyOrderId}
+            />
+          </div>
+
           <div className="mt-4">
             <div className="flex items-center justify-between gap-2">
               <h4 className="text-xs font-semibold tracking-wide text-slate-400 uppercase">
-                Customer WhatsApp Poll Preview
+                Quick Manual Tag Override
               </h4>
               <StatusDisplay status={order.pollStatus} />
             </div>
 
-            <div className="mt-3 rounded-xl border border-emerald-500/20 bg-emerald-950/35 p-4">
-              <p className="text-sm leading-relaxed text-slate-200">
-                {order.pollQuestion ||
-                  `Hi ${order.customerName}, confirm or cancel order ${order.orderNumber}?`}
-              </p>
-
-              <div className="mt-4 space-y-2.5">
+            <div className="mt-3 rounded-xl border border-slate-800 bg-slate-950/50 p-3.5">
+              <div className="space-y-2">
                 <button
                   type="button"
                   disabled={busyOrderId === order.id}
                   onClick={() => void onVoteOrder(order.id, settings.confirmOptionLabel)}
-                  className={`flex min-h-[46px] w-full items-center justify-between gap-2 rounded-lg border px-3.5 py-2.5 text-left text-sm font-medium transition-colors ${
+                  className={`flex min-h-[42px] w-full items-center justify-between gap-2 rounded-lg border px-3 py-2 text-left text-xs font-medium transition-colors ${
                     order.pollStatus === 'confirmed'
                       ? 'border-emerald-500 bg-emerald-600 text-white'
                       : 'border-slate-700 bg-slate-900/90 text-slate-100 hover:border-emerald-500/60 hover:bg-emerald-950/60'
                   }`}
                 >
-                  <span className="shrink-0">{settings.confirmOptionLabel}</span>
+                  <span className="shrink-0 font-semibold">{settings.confirmOptionLabel}</span>
                   <span className="truncate font-mono text-[11px] opacity-85">
                     → tag: {settings.confirmTag}
                   </span>
@@ -653,22 +733,22 @@ export function OrdersView({
                 <button
                   type="button"
                   disabled={busyOrderId === order.id}
-                  onClick={() => void onVoteOrder(order.id, settings.cancelOptionLabel)}
-                  className={`flex min-h-[46px] w-full items-center justify-between gap-2 rounded-lg border px-3.5 py-2.5 text-left text-sm font-medium transition-colors ${
+                  onClick={() => void openCancelModal(order)}
+                  className={`flex min-h-[42px] w-full items-center justify-between gap-2 rounded-lg border px-3 py-2 text-left text-xs font-medium transition-colors ${
                     order.pollStatus === 'cancelled_by_user'
                       ? 'border-rose-500 bg-rose-600 text-white'
                       : 'border-slate-700 bg-slate-900/90 text-slate-100 hover:border-rose-500/60 hover:bg-rose-950/50'
                   }`}
                 >
-                  <span className="shrink-0">{settings.cancelOptionLabel}</span>
+                  <span className="shrink-0 font-semibold">{settings.cancelOptionLabel} (Reason Modal)</span>
                   <span className="truncate font-mono text-[11px] opacity-85">
                     → tag: {settings.cancelTag}
                   </span>
                 </button>
               </div>
 
-              <p className="mt-3 text-xs text-slate-400">
-                Manual override: tap either option above to update the Shopify order tag immediately.
+              <p className="mt-2.5 text-[11px] text-slate-400">
+                Staff override: confirm or cancel will update Shopify order tags immediately. Cancelling requires a reason.
               </p>
             </div>
           </div>
@@ -1055,7 +1135,8 @@ export function OrdersView({
                           <tr
                             key={order.id}
                             data-high-rto={isHighRto ? 'true' : undefined}
-                            className={`transition-colors ${rowClass}`}
+                            onClick={() => onSelectOrder(order.id)}
+                            className={`transition-colors cursor-pointer ${rowClass}`}
                           >
                             <td className="px-3 py-3 font-mono text-xs font-semibold tabular-nums text-white whitespace-nowrap">
                               <div className="flex items-center gap-1.5">
@@ -1090,7 +1171,10 @@ export function OrdersView({
                                 </button>
                                 <button
                                   type="button"
-                                  onClick={() => onSelectOrder(order.id)}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    onSelectOrder(order.id);
+                                  }}
                                   className={`text-left underline-offset-2 hover:underline focus-visible:outline-2 focus-visible:outline-emerald-400 ${
                                     isHighRto ? 'text-amber-200' : 'text-white'
                                   }`}
@@ -1113,7 +1197,10 @@ export function OrdersView({
                               {hasRemark && (
                                 <button
                                   type="button"
-                                  onClick={() => openRemarkModal(order)}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    openRemarkModal(order);
+                                  }}
                                   title={order.orderNote}
                                   className="mt-1 ml-8.5 block max-w-[140px] truncate rounded bg-amber-400/10 px-1.5 py-0.5 text-left font-sans text-[10px] font-medium text-amber-300 hover:bg-amber-400/20"
                                 >

@@ -1938,7 +1938,8 @@ class WhatsAppManager {
     orderId: string,
     selectedOption: string,
     channel: 'whatsapp_poll' | 'whatsapp_text' | 'manual',
-    preferredReplyJid?: string
+    preferredReplyJid?: string,
+    reason?: string
   ): Promise<OrderRecord | null> {
     const order = store.getOrderById(orderId);
     if (!order) return null;
@@ -1966,13 +1967,20 @@ class WhatsAppManager {
     order.pollStatus = resolution.newStatus;
     order.respondedAt = new Date().toISOString();
     order.responseChannel = channel;
+    if (resolution.decision === 'cancel' && reason?.trim()) {
+      order.cancellationReason = reason.trim();
+    }
     if (preferredReplyJid) {
       order.whatsappTargetJid = preferredReplyJid;
     }
     store.upsertOrder(order);
+    const isManualCancel = channel === 'manual' && resolution.decision === 'cancel';
     store.appendOrderEvent(order.id, {
-      actor: 'customer',
-      message: `Customer selected "${optionDisplay}" (${channel.replace('_', ' ')})`,
+      actor: channel === 'manual' ? 'admin' : 'customer',
+      message:
+        isManualCancel && reason?.trim()
+          ? `Order #${order.orderNumber} marked cancelled manually by staff. Reason: ${reason.trim()}`
+          : `Customer selected "${optionDisplay}" (${channel.replace('_', ' ')})`,
     });
     await store.flushRemote();
 

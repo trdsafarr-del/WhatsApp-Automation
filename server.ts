@@ -626,10 +626,13 @@ async function startServer() {
   app.post('/api/orders/:id/vote', async (req: Request, res: Response) => {
     await store.ensureHydrated();
     const option = String(req.body?.option || '');
+    const reason = req.body?.reason ? String(req.body.reason).trim() : undefined;
     const updated = await whatsappManager.applyVoteToOrder(
       String(req.params.id),
       option,
-      'manual'
+      'manual',
+      undefined,
+      reason
     );
     if (!updated) {
       res.status(404).json({ error: 'Order not found' });
@@ -655,11 +658,13 @@ async function startServer() {
 
     const settings = store.getSettings();
     const refund = Boolean(req.body?.refund);
+    const reason = String(req.body?.reason || '').trim();
+    const staffReason = reason || 'Manual cancellation from OrderPulse dashboard';
     const cancelRes = await cancelShopifyOrder(settings, order.shopifyOrderId, {
       restock: true,
       refund,
       notifyCustomer: false,
-      staffNote: 'Cancelled in Shopify from OrderPulse dashboard',
+      staffNote: `Cancelled in Shopify from OrderPulse dashboard. Reason: ${staffReason}`,
     });
 
     if (!cancelRes.cancelled) {
@@ -693,6 +698,7 @@ async function startServer() {
     order.shopifyCancelledAt = order.shopifyCancelledAt || new Date().toISOString();
     order.respondedAt = order.respondedAt || new Date().toISOString();
     order.responseChannel = order.responseChannel || 'manual';
+    order.cancellationReason = staffReason;
     order.shopifySynced = true;
     store.upsertOrder(order);
 
@@ -700,7 +706,7 @@ async function startServer() {
       actor: 'shopify',
       message: cancelRes.alreadyCancelled
         ? `Shopify order ${order.orderNumber} verified already cancelled in Shopify`
-        : `Shopify order ${order.orderNumber} cancelled in Shopify (inventory restocked)`,
+        : `Shopify order ${order.orderNumber} cancelled in Shopify. Reason: ${staffReason}`,
     });
 
     if (whatsappManager.isConnected() && settings.autoSendOrderStatusNotifications !== false) {

@@ -724,13 +724,13 @@ export default function App() {
     return () => clearInterval(timer);
   }, [authState, fetchDashboard, whatsapp.status, activeTab]);
 
-  const handleVoteOrder = async (orderId: string, option: string) => {
+  const handleVoteOrder = async (orderId: string, option: string, reason?: string) => {
     setBusyOrderId(orderId);
     try {
       const res = await dashboardFetch(`/api/orders/${encodeURIComponent(orderId)}/vote`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ option }),
+        body: JSON.stringify({ option, reason }),
       });
       if (res.ok) {
         const data = (await res.json()) as {
@@ -820,7 +820,9 @@ export default function App() {
   };
 
   const handleCancelOrderInShopify = async (
-    orderId: string
+    orderId: string,
+    reason?: string,
+    refund = false
   ): Promise<{ ok: boolean; alreadyCancelled?: boolean; error?: string }> => {
     setBusyOrderId(orderId);
     try {
@@ -829,7 +831,7 @@ export default function App() {
         {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ refund: false }),
+          body: JSON.stringify({ refund, reason }),
         }
       );
       const data = (await res.json()) as {
