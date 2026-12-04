@@ -77,7 +77,7 @@ export const WhatsAppChatCard: React.FC<WhatsAppChatCardProps> = ({
   const isConfirmed = order.pollStatus === 'confirmed';
   const isCancelled = order.pollStatus === 'cancelled_by_user';
   const isWaiting = order.pollStatus === 'poll_sent';
-  const isUncontacted = order.pollStatus === 'uncontacted';
+  const isUncontacted = order.pollStatus === 'queued';
 
   const customerPhoneClean = (order.customerPhone || '').replaceAll(/[^\d+]/g, '');
   const waChatUrl = customerPhoneClean

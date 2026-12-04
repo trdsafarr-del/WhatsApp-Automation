@@ -4,8 +4,10 @@ import path from 'node:path';
 import {
   DEFAULT_SETTINGS,
   hasConfiguredShopify,
+  isOrderDelivered,
   isOrderOnOrAfterStartDate,
   isOrderPendingConfirmation,
+  isOrderRtoReturn,
   mergeProgressedOrderRecords,
   readCleanEnvVar,
   resolvePersistentDataDir,
@@ -1440,7 +1442,7 @@ class PersistentStore {
 
   findLatestPendingOrderByPhone(phoneDigits: string): OrderRecord | undefined {
     return this.state.orders.find((o) => {
-      if (!isOrderPendingConfirmation(o)) return false;
+      if (isOrderDelivered(o) || isOrderRtoReturn(o) || o.shopifyCancelledAt || o.pollStatus === 'cancelled_by_user') return false;
       const orderDigits = o.customerPhone.replace(/\D/g, '');
       if (orderDigits.length < 7 || phoneDigits.length < 7) return false;
       return (

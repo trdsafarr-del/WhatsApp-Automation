@@ -48,7 +48,7 @@ export interface MetaTemplateStatusRecord {
 export interface OrderEvent {
   id: string;
   timestamp: string;
-  actor: 'shopify' | 'whatsapp' | 'customer' | 'system';
+  actor: 'shopify' | 'whatsapp' | 'customer' | 'system' | 'admin';
   message: string;
 }
 
@@ -68,6 +68,7 @@ export interface OrderRecord {
   shopifyShipmentSyncedAt?: string | null;
   fulfilledAt?: string | null;
   shopifyCancelledAt?: string | null;
+  cancellationReason?: string | null;
   paymentMethod?: string;
   deliverySummary?: string;
   destinationPincode?: string;

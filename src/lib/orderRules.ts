@@ -241,8 +241,14 @@ export function resolvePollVoteAction(
     normalized === 'cancel' ||
     normalized === 'cancelled' ||
     normalized === 'canceled' ||
+    normalized === 'cancil' ||
+    normalized === 'cancle' ||
+    normalized === 'cancelling' ||
     normalized === 'no' ||
-    normalized.includes('cancel order');
+    normalized.includes('cancel') ||
+    normalized.includes('cancil') ||
+    normalized.includes('cancle') ||
+    normalized.includes('nahi chahiye');
 
   if (isConfirm && !isCancel) {
     return {

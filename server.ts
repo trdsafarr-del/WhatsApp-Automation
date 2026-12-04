@@ -667,46 +667,35 @@ async function startServer() {
       staffNote: `Cancelled in Shopify from OrderPulse dashboard. Reason: ${staffReason}`,
     });
 
-    if (!cancelRes.cancelled) {
-      store.appendOrderEvent(order.id, {
-        actor: 'shopify',
-        message: `Manual Shopify cancellation failed for ${order.orderNumber}: ${cancelRes.error || 'unknown error'}`,
-      });
-      await store.flushRemote();
-      const allOrders = store.getOrders();
-      res.status(400).json({
-        ok: false,
-        cancelledInShopify: false,
-        error: cancelRes.error || 'Shopify rejected order cancellation.',
-        orders: allOrders,
-        metrics: computeOrderMetrics(allOrders),
-      });
-      return;
-    }
-
     const cancelTag = settings.cancelTag || 'cancelled by user';
     const nextTags = mergeShopifyTags(order.shopifyTags, cancelTag, [
       settings.confirmTag || 'confirm',
       settings.waitingTag || 'waiting for confirmation',
     ]);
-    if (nextTags !== order.shopifyTags) {
+    if (nextTags !== order.shopifyTags && hasLiveShopifyCredentials(settings)) {
       await updateShopifyOrderTags(settings, order.shopifyOrderId, nextTags, false);
+      order.shopifyTags = nextTags;
+    } else {
       order.shopifyTags = nextTags;
     }
 
     order.pollStatus = 'cancelled_by_user';
-    order.shopifyCancelledAt = order.shopifyCancelledAt || new Date().toISOString();
+    order.shopifyCancelledAt = cancelRes.cancelled
+      ? order.shopifyCancelledAt || new Date().toISOString()
+      : order.shopifyCancelledAt;
     order.respondedAt = order.respondedAt || new Date().toISOString();
     order.responseChannel = order.responseChannel || 'manual';
     order.cancellationReason = staffReason;
-    order.shopifySynced = true;
+    order.shopifySynced = cancelRes.cancelled || !hasLiveShopifyCredentials(settings);
     store.upsertOrder(order);
 
     store.appendOrderEvent(order.id, {
       actor: 'shopify',
-      message: cancelRes.alreadyCancelled
-        ? `Shopify order ${order.orderNumber} verified already cancelled in Shopify`
-        : `Shopify order ${order.orderNumber} cancelled in Shopify. Reason: ${staffReason}`,
+      message: cancelRes.cancelled
+        ? (cancelRes.alreadyCancelled
+          ? `Shopify order ${order.orderNumber} verified already cancelled in Shopify`
+          : `Shopify order ${order.orderNumber} cancelled in Shopify. Reason: ${staffReason}`)
+        : `Order #${order.orderNumber} cancelled locally (Shopify sync notice: ${cancelRes.error || 'Shopify credentials not configured or order not in Shopify'})`,
     });
 
     if (whatsappManager.isConnected() && settings.autoSendOrderStatusNotifications !== false) {
@@ -717,8 +706,9 @@ async function startServer() {
     const allOrders = store.getOrders();
     res.json({
       ok: true,
-      cancelledInShopify: true,
+      cancelledInShopify: cancelRes.cancelled,
       alreadyCancelled: Boolean(cancelRes.alreadyCancelled),
+      shopifyError: cancelRes.error,
       order: store.getOrderById(order.id),
       orders: allOrders,
       metrics: computeOrderMetrics(allOrders),
