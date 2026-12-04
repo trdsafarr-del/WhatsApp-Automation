@@ -53,6 +53,18 @@ interface WhatsAppQrViewProps {
   onTestCloudApi: (
     testPhone?: string
   ) => Promise<{ ok: boolean; error?: string; message?: string }>;
+  onCheckWebhookStatus?: () => Promise<{
+    ok: boolean;
+    webhookVerifiedAt: string | null;
+    webhookVerifiedUrl: string | null;
+    webhookLastEventAt: string | null;
+    webhookLastEventUrl: string | null;
+    webhookLastEventType: string | null;
+    metaAppSubscribed: boolean | null;
+    metaCheckNote?: string | null;
+    error?: string;
+  }>;
+  onResetWebhookStatus?: () => Promise<void>;
   onDisconnectCloudApi: (clearCredentials?: boolean) => Promise<void>;
   onSyncMetaTemplates: (wabaId?: string) => Promise<{
     ok: boolean;
@@ -86,6 +98,8 @@ export function WhatsAppQrView({
   onDisconnect,
   onConnectCloudApi,
   onTestCloudApi,
+  onCheckWebhookStatus,
+  onResetWebhookStatus,
   onDisconnectCloudApi,
   onSyncMetaTemplates,
   onSubmitMetaTemplate,
@@ -120,7 +134,9 @@ export function WhatsAppQrView({
   const [wabaId, setWabaId] = useState(whatsapp.cloudWabaId || '');
   const [accessToken, setAccessToken] = useState('');
   const [verifyToken, setVerifyToken] = useState(
-    whatsapp.cloudVerifyToken || 'orderpulse_wa_verify'
+    whatsapp.cloudVerifyToken && whatsapp.cloudVerifyToken !== 'orderpulse_wa_verify'
+      ? whatsapp.cloudVerifyToken
+      : 'prestair_verify_2026'
   );
   const [appSecret, setAppSecret] = useState('');
   const [apiVersion, setApiVersion] = useState(whatsapp.cloudApiVersion || 'v21.0');
@@ -134,6 +150,11 @@ export function WhatsAppQrView({
   const [cloudNotice, setCloudNotice] = useState<{ ok: boolean; text: string } | null>(null);
   const [testPhone, setTestPhone] = useState('');
   const [copiedField, setCopiedField] = useState<'url' | 'token' | null>(null);
+  const [webhookCheckFeedback, setWebhookCheckFeedback] = useState<{
+    ok: boolean;
+    text: string;
+  } | null>(null);
+  const [metaAppSubscribed, setMetaAppSubscribed] = useState<boolean | null>(null);
 
   useEffect(() => {
     if (whatsapp.cloudPhoneNumberId && !phoneNumberId) {
@@ -142,7 +163,11 @@ export function WhatsAppQrView({
     if (whatsapp.cloudWabaId && !wabaId) {
       setWabaId(whatsapp.cloudWabaId);
     }
-    if (whatsapp.cloudVerifyToken && verifyToken === 'orderpulse_wa_verify') {
+    if (
+      whatsapp.cloudVerifyToken &&
+      whatsapp.cloudVerifyToken !== 'orderpulse_wa_verify' &&
+      (verifyToken === 'prestair_verify_2026' || verifyToken === 'orderpulse_wa_verify')
+    ) {
       setVerifyToken(whatsapp.cloudVerifyToken);
     }
     if (whatsapp.cloudApiVersion) {
@@ -207,7 +232,7 @@ export function WhatsAppQrView({
       phoneNumberId: phoneNumberId.trim(),
       wabaId: wabaId.trim(),
       accessToken: accessToken.trim(),
-      verifyToken: verifyToken.trim() || 'orderpulse_wa_verify',
+      verifyToken: verifyToken.trim() || 'prestair_verify_2026',
       appSecret: appSecret.trim(),
       apiVersion: apiVersion.trim() || 'v21.0',
       templateName: templateName.trim(),
@@ -615,7 +640,7 @@ export function WhatsAppQrView({
                       type="text"
                       value={verifyToken}
                       onChange={(e) => setVerifyToken(e.target.value)}
-                      placeholder="orderpulse_wa_verify"
+                      placeholder="prestair_verify_2026"
                       className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950/90 px-3 py-2 font-mono text-xs text-white placeholder:text-slate-500 focus:border-emerald-500 focus:outline-none"
                     />
                   </label>
@@ -705,24 +730,281 @@ export function WhatsAppQrView({
             )}
           </div>
 
-          {/* Right: Meta Webhook Configuration & Quick Guide */}
-          <div className="rounded-xl border border-slate-800/90 bg-slate-900/75 p-4 backdrop-blur-md sm:p-6 lg:col-span-6">
-            <div className="flex items-center gap-2.5 border-b border-slate-800 pb-4">
-              <Webhook className="h-5 w-5 text-emerald-400" aria-hidden="true" />
-              <h3 className="text-base font-semibold text-white">
-                Meta Webhook &amp; Reply Auto-Tag Setup
-              </h3>
-            </div>
+          {/* Right: Meta Webhook Configuration & Real Two-Side Status */}
+          {(() => {
+            const extractHost = (urlStr?: string | null): string => {
+              if (!urlStr) return '';
+              try {
+                return new URL(urlStr).host.toLowerCase();
+              } catch {
+                return urlStr.toLowerCase();
+              }
+            };
+            const formatWebhookTime = (iso?: string | null): string => {
+              if (!iso) return '';
+              const d = new Date(iso);
+              if (Number.isNaN(d.getTime())) return '';
+              return d.toLocaleString([], {
+                month: 'short',
+                day: 'numeric',
+                hour: '2-digit',
+                minute: '2-digit',
+              });
+            };
 
-            <div className="mt-5 space-y-4 text-xs text-slate-300">
-              <div className="rounded-xl border border-slate-800 bg-slate-950/70 p-3.5">
-                <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
-                  Webhook Callback URL
-                </p>
-                <div className="mt-1.5 flex items-center gap-2">
-                  <code className="flex-1 overflow-x-auto rounded-md border border-slate-800 bg-black/50 px-2.5 py-1.5 font-mono text-[11px] text-emerald-300">
-                    {webhookCallbackUrl}
-                  </code>
+            const currentHost =
+              typeof window !== 'undefined' ? window.location.host.toLowerCase() : '';
+            const verifiedAt =
+              whatsapp.cloudWebhookVerifiedAt || settings.whatsappCloudWebhookVerifiedAt || null;
+            const verifiedUrl =
+              whatsapp.cloudWebhookVerifiedUrl || settings.whatsappCloudWebhookVerifiedUrl || null;
+            const lastEventAt =
+              whatsapp.cloudWebhookLastEventAt || settings.whatsappCloudWebhookLastEventAt || null;
+            const lastEventUrl =
+              whatsapp.cloudWebhookLastEventUrl || settings.whatsappCloudWebhookLastEventUrl || null;
+            const lastEventType =
+              whatsapp.cloudWebhookLastEventType ||
+              settings.whatsappCloudWebhookLastEventType ||
+              null;
+
+            const verifiedHost = extractHost(verifiedUrl);
+            const lastEventHost = extractHost(lastEventUrl);
+            const isVerifiedOnCurrentHost = Boolean(
+              verifiedAt && verifiedHost && currentHost && verifiedHost === currentHost
+            );
+            const isEventOnCurrentHost = Boolean(
+              lastEventAt && lastEventHost && currentHost && lastEventHost === currentHost
+            );
+            const isWebhookConfiguredBothSides = Boolean(
+              isCloudModeLive && (isVerifiedOnCurrentHost || isEventOnCurrentHost)
+            );
+            const isVerifiedOnDifferentHost = Boolean(
+              verifiedAt && verifiedHost && currentHost && verifiedHost !== currentHost && !isEventOnCurrentHost
+            );
+
+            const handleRealWebhookCheck = async () => {
+              if (!onCheckWebhookStatus) return;
+              setWebhookCheckFeedback(null);
+              const res = await onCheckWebhookStatus();
+              if (!res.ok) {
+                setWebhookCheckFeedback({
+                  ok: false,
+                  text: res.error || 'Could not check webhook status from server.',
+                });
+                return;
+              }
+              setMetaAppSubscribed(res.metaAppSubscribed);
+              const resVerifiedHost = extractHost(res.webhookVerifiedUrl);
+              const resEventHost = extractHost(res.webhookLastEventUrl);
+              const matchedNow = Boolean(
+                (res.webhookVerifiedAt && resVerifiedHost === currentHost) ||
+                  (res.webhookLastEventAt && resEventHost === currentHost)
+              );
+              if (isCloudModeLive && matchedNow) {
+                setWebhookCheckFeedback({
+                  ok: true,
+                  text: `Webhook Configured Success! Meta verified ${res.webhookVerifiedUrl || webhookCallbackUrl}.`,
+                });
+              } else if (res.webhookVerifiedAt && resVerifiedHost && resVerifiedHost !== currentHost) {
+                setWebhookCheckFeedback({
+                  ok: false,
+                  text: `Meta verified a DIFFERENT URL (${res.webhookVerifiedUrl}), not this server (${webhookCallbackUrl}). Paste the URL below into Meta Developers → Verify and Save.`,
+                });
+              } else {
+                setWebhookCheckFeedback({
+                  ok: false,
+                  text: `Not connected yet — Meta has not sent a verification request to ${webhookCallbackUrl} yet. Copy the exact URL & Verify Token below into Meta Developers → WhatsApp → Configuration → Webhook and click Verify and Save.`,
+                });
+              }
+            };
+
+            return (
+              <div className="rounded-xl border border-slate-800/90 bg-slate-900/75 p-4 backdrop-blur-md sm:p-6 lg:col-span-6">
+                <div className="flex flex-col justify-between gap-3 border-b border-slate-800 pb-4 sm:flex-row sm:items-center">
+                  <div className="flex items-center gap-2.5">
+                    <Webhook className="h-5 w-5 text-emerald-400" aria-hidden="true" />
+                    <h3 className="text-base font-semibold text-white">
+                      Meta Webhook &amp; Reply Auto-Tag Setup
+                    </h3>
+                  </div>
+                  {isWebhookConfiguredBothSides ? (
+                    <span className="inline-flex items-center gap-1.5 rounded-md border border-emerald-500/40 bg-emerald-500/15 px-2.5 py-1 font-mono text-xs font-semibold text-emerald-300">
+                      <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400" />
+                      Webhook Configured Success
+                    </span>
+                  ) : isVerifiedOnDifferentHost ? (
+                    <span className="inline-flex items-center gap-1.5 rounded-md border border-amber-500/40 bg-amber-500/15 px-2.5 py-1 font-mono text-xs font-semibold text-amber-300">
+                      <AlertTriangle className="h-3.5 w-3.5 text-amber-400" />
+                      Different URL Verified
+                    </span>
+                  ) : (
+                    <span className="inline-flex items-center gap-1.5 rounded-md border border-rose-500/40 bg-rose-500/15 px-2.5 py-1 font-mono text-xs font-semibold text-rose-300">
+                      <AlertTriangle className="h-3.5 w-3.5 text-rose-400" />
+                      Webhook Not Connected
+                    </span>
+                  )}
+                </div>
+
+                <div className="mt-5 space-y-4 text-xs text-slate-300">
+                  {isWebhookConfiguredBothSides ? (
+                    <div className="rounded-xl border border-emerald-500/40 bg-emerald-950/40 p-3.5 flex items-start gap-3">
+                      <CheckCircle2 className="h-5 w-5 text-emerald-400 mt-0.5 shrink-0" />
+                      <div className="min-w-0 flex-1">
+                        <p className="text-xs font-bold text-emerald-200">
+                          Webhook Configured Success (Both Sides Verified Live)
+                        </p>
+                        <p className="mt-0.5 text-[11px] text-emerald-300/85">
+                          Meta verified this exact server webhook
+                          {verifiedAt ? ` on ${formatWebhookTime(verifiedAt)}` : ''}.
+                          {isEventOnCurrentHost && lastEventAt
+                            ? ` Last Meta event (${lastEventType || 'webhook'}) received at ${formatWebhookTime(lastEventAt)}.`
+                            : ' Make sure the "messages" field is subscribed in Meta to receive customer Confirm / Cancel taps.'}
+                        </p>
+                      </div>
+                    </div>
+                  ) : isVerifiedOnDifferentHost ? (
+                    <div className="rounded-xl border border-amber-500/40 bg-amber-950/35 p-3.5 flex items-start gap-3">
+                      <AlertTriangle className="h-5 w-5 text-amber-400 mt-0.5 shrink-0" />
+                      <div className="min-w-0 flex-1">
+                        <p className="text-xs font-bold text-amber-200">
+                          Webhook Is Verified on Another URL — Not This Host
+                        </p>
+                        <p className="mt-0.5 text-[11px] text-amber-200/85 break-all">
+                          Meta verified <span className="font-mono text-white">{verifiedUrl}</span>, NOT{' '}
+                          <span className="font-mono text-emerald-300">{webhookCallbackUrl}</span>. Paste the full Callback URL below (ending with <span className="font-mono">/api/webhooks/whatsapp/cloud</span>) into Meta Developers → Verify and Save.
+                        </p>
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="rounded-xl border border-rose-500/35 bg-rose-950/25 p-3.5 flex items-start gap-3">
+                      <AlertTriangle className="h-5 w-5 text-rose-400 mt-0.5 shrink-0" />
+                      <div className="min-w-0 flex-1">
+                        <p className="text-xs font-bold text-rose-200">
+                          Webhook Not Configured in Meta Yet
+                        </p>
+                        <p className="mt-0.5 text-[11px] text-rose-200/80">
+                          Meta has not contacted this webhook URL yet. Copy the exact Callback URL below (it must include <span className="font-mono text-white">/api/webhooks/whatsapp/cloud</span>) and Verify Token into Meta Developers → WhatsApp → Configuration → Webhook, click <span className="font-semibold text-white">Verify and Save</span>, and subscribe to <span className="font-mono text-emerald-300">messages</span>. Status turns green automatically once Meta verifies.
+                        </p>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Honest Two-Side Verification Checklist */}
+                  <div className="rounded-xl border border-slate-800 bg-slate-950/60 p-3.5 space-y-2.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                        Live Two-Side Connection Check
+                      </span>
+                      <div className="flex items-center gap-1.5">
+                        {onCheckWebhookStatus && (
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() => void handleRealWebhookCheck()}
+                            className="inline-flex items-center gap-1 rounded-md border border-slate-700 bg-slate-800 px-2.5 py-1 text-[11px] font-medium text-slate-200 hover:bg-slate-700 disabled:opacity-50"
+                          >
+                            <RefreshCw className="h-3 w-3" aria-hidden="true" />
+                            Check Real Status
+                          </button>
+                        )}
+                        {(verifiedAt || lastEventAt) && onResetWebhookStatus && (
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={async () => {
+                              setWebhookCheckFeedback(null);
+                              setMetaAppSubscribed(null);
+                              await onResetWebhookStatus();
+                            }}
+                            className="inline-flex items-center gap-1 rounded-md border border-slate-800 bg-slate-900 px-2 py-1 text-[11px] font-medium text-slate-400 hover:text-rose-300 disabled:opacity-50"
+                          >
+                            Reset
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="divide-y divide-slate-800/80 text-[11px]">
+                      <div className="flex items-center justify-between gap-3 py-1.5">
+                        <span className="text-slate-300">1. App Side (Cloud API Login)</span>
+                        {isCloudModeLive ? (
+                          <span className="font-mono font-semibold text-emerald-400">
+                            Connected ✓
+                          </span>
+                        ) : (
+                          <span className="font-mono font-semibold text-amber-300">
+                            Not Logged In
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="flex items-center justify-between gap-3 py-1.5">
+                        <span className="text-slate-300">2. Meta Side (Verify &amp; Save Handshake)</span>
+                        {isVerifiedOnCurrentHost ? (
+                          <span className="font-mono font-semibold text-emerald-400">
+                            Verified {formatWebhookTime(verifiedAt)} ✓
+                          </span>
+                        ) : isVerifiedOnDifferentHost ? (
+                          <span className="font-mono font-semibold text-amber-300">
+                            Only on {verifiedHost}
+                          </span>
+                        ) : (
+                          <span className="font-mono font-semibold text-rose-300">
+                            Waiting for Meta
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="flex items-center justify-between gap-3 py-1.5">
+                        <span className="text-slate-300">3. Live Meta Events (POST messages)</span>
+                        {isEventOnCurrentHost ? (
+                          <span className="font-mono font-semibold text-emerald-400">
+                            Received {formatWebhookTime(lastEventAt)} ✓
+                          </span>
+                        ) : (
+                          <span className="font-mono text-slate-400">
+                            No event received yet
+                          </span>
+                        )}
+                      </div>
+
+                      {metaAppSubscribed !== null && (
+                        <div className="flex items-center justify-between gap-3 py-1.5">
+                          <span className="text-slate-300">4. Meta WABA App Subscription</span>
+                          {metaAppSubscribed ? (
+                            <span className="font-mono font-semibold text-emerald-400">
+                              Subscribed on Meta ✓
+                            </span>
+                          ) : (
+                            <span className="font-mono font-semibold text-rose-300">
+                              Not Subscribed in Meta
+                            </span>
+                          )}
+                        </div>
+                      )}
+                    </div>
+
+                    {webhookCheckFeedback && (
+                      <div
+                        className={`rounded-lg border px-3 py-2 text-[11px] ${
+                          webhookCheckFeedback.ok
+                            ? 'border-emerald-500/35 bg-emerald-500/10 text-emerald-200'
+                            : 'border-amber-500/35 bg-amber-500/10 text-amber-200'
+                        }`}
+                      >
+                        {webhookCheckFeedback.text}
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="rounded-xl border border-slate-800 bg-slate-950/70 p-3.5">
+                    <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                      Webhook Callback URL (Paste Full URL in Meta)
+                    </p>
+                    <div className="mt-1.5 flex items-center gap-2">
+                      <code className="flex-1 overflow-x-auto rounded-md border border-slate-800 bg-black/50 px-2.5 py-1.5 font-mono text-[11px] text-emerald-300">
+                        {webhookCallbackUrl}
+                      </code>
                   <button
                     type="button"
                     onClick={() => void handleCopyValue('url', webhookCallbackUrl)}
@@ -743,16 +1025,23 @@ export function WhatsAppQrView({
                 </div>
 
                 <p className="mt-3 text-[11px] font-semibold uppercase tracking-wider text-slate-400">
-                  Verify Token
+                  Verify Token (META_WEBHOOK_VERIFY)
                 </p>
                 <div className="mt-1.5 flex items-center gap-2">
                   <code className="flex-1 overflow-x-auto rounded-md border border-slate-800 bg-black/50 px-2.5 py-1.5 font-mono text-[11px] text-sky-300">
-                    {verifyToken || 'orderpulse_wa_verify'}
+                    {verifyToken && verifyToken !== 'orderpulse_wa_verify'
+                      ? verifyToken
+                      : 'prestair_verify_2026'}
                   </code>
                   <button
                     type="button"
                     onClick={() =>
-                      void handleCopyValue('token', verifyToken || 'orderpulse_wa_verify')
+                      void handleCopyValue(
+                        'token',
+                        verifyToken && verifyToken !== 'orderpulse_wa_verify'
+                          ? verifyToken
+                          : 'prestair_verify_2026'
+                      )
                     }
                     className="inline-flex shrink-0 items-center gap-1 rounded-md border border-slate-700 bg-slate-800 px-2.5 py-1.5 text-[11px] font-medium text-slate-200 hover:bg-slate-700"
                   >
@@ -801,6 +1090,8 @@ export function WhatsAppQrView({
               </div>
             </div>
           </div>
+            );
+          })()}
         </div>
       ) : (
         /* TAB 2: WHATSAPP WEB QR & 8-DIGIT PHONE PAIRING (EXISTING) */

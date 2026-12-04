@@ -23,7 +23,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   whatsappCloudPhoneNumberId: '',
   whatsappCloudWabaId: '',
   whatsappCloudAccessToken: '',
-  whatsappCloudVerifyToken: 'orderpulse_wa_verify',
+  whatsappCloudVerifyToken: 'prestair_verify_2026',
   whatsappCloudAppSecret: '',
   whatsappCloudApiVersion: 'v21.0',
   whatsappCloudTemplateName: '',

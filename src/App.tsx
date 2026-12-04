@@ -1076,6 +1076,94 @@ export default function App() {
     }
   };
 
+  const handleCheckWhatsAppWebhookStatus = async (): Promise<{
+    ok: boolean;
+    webhookVerifiedAt: string | null;
+    webhookVerifiedUrl: string | null;
+    webhookLastEventAt: string | null;
+    webhookLastEventUrl: string | null;
+    webhookLastEventType: string | null;
+    metaAppSubscribed: boolean | null;
+    metaCheckNote?: string | null;
+    error?: string;
+  }> => {
+    setWhatsappBusy(true);
+    try {
+      const res = await dashboardFetch('/api/whatsapp/cloud/webhook-status', {
+        method: 'POST',
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        ok?: boolean;
+        webhookVerifiedAt?: string | null;
+        webhookVerifiedUrl?: string | null;
+        webhookLastEventAt?: string | null;
+        webhookLastEventUrl?: string | null;
+        webhookLastEventType?: string | null;
+        metaAppSubscribed?: boolean | null;
+        metaCheckNote?: string | null;
+        whatsapp?: WhatsAppState;
+        settings?: AppSettings;
+        error?: string;
+      };
+      if (data.whatsapp) setWhatsapp(data.whatsapp);
+      if (data.settings) setSettings(data.settings);
+      if (!res.ok || !data.ok) {
+        return {
+          ok: false,
+          webhookVerifiedAt: null,
+          webhookVerifiedUrl: null,
+          webhookLastEventAt: null,
+          webhookLastEventUrl: null,
+          webhookLastEventType: null,
+          metaAppSubscribed: null,
+          error: data.error || 'Could not check live webhook status.',
+        };
+      }
+      return {
+        ok: true,
+        webhookVerifiedAt: data.webhookVerifiedAt || null,
+        webhookVerifiedUrl: data.webhookVerifiedUrl || null,
+        webhookLastEventAt: data.webhookLastEventAt || null,
+        webhookLastEventUrl: data.webhookLastEventUrl || null,
+        webhookLastEventType: data.webhookLastEventType || null,
+        metaAppSubscribed:
+          typeof data.metaAppSubscribed === 'boolean' ? data.metaAppSubscribed : null,
+        metaCheckNote: data.metaCheckNote || null,
+      };
+    } catch {
+      return {
+        ok: false,
+        webhookVerifiedAt: null,
+        webhookVerifiedUrl: null,
+        webhookLastEventAt: null,
+        webhookLastEventUrl: null,
+        webhookLastEventType: null,
+        metaAppSubscribed: null,
+        error: 'Network error checking live webhook status.',
+      };
+    } finally {
+      setWhatsappBusy(false);
+    }
+  };
+
+  const handleResetWhatsAppWebhookStatus = async () => {
+    setWhatsappBusy(true);
+    try {
+      const res = await dashboardFetch('/api/whatsapp/cloud/webhook-reset', {
+        method: 'POST',
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        whatsapp?: WhatsAppState;
+        settings?: AppSettings;
+      };
+      if (data.whatsapp) setWhatsapp(data.whatsapp);
+      if (data.settings) setSettings(data.settings);
+      pushCloudStateToRtdbImmediately(data.settings, data.whatsapp);
+    } finally {
+      setWhatsappBusy(false);
+    }
+  };
+
   const handleSyncMetaTemplates = async (
     wabaId?: string
   ): Promise<{ ok: boolean; error?: string; message?: string }> => {
@@ -2081,6 +2169,8 @@ export default function App() {
                 onDisconnect={handleWhatsAppDisconnect}
                 onConnectCloudApi={handleWhatsAppCloudConnect}
                 onTestCloudApi={handleWhatsAppCloudTest}
+                onCheckWebhookStatus={handleCheckWhatsAppWebhookStatus}
+                onResetWebhookStatus={handleResetWhatsAppWebhookStatus}
                 onDisconnectCloudApi={handleWhatsAppCloudDisconnect}
                 onSyncMetaTemplates={handleSyncMetaTemplates}
                 onSubmitMetaTemplate={handleSubmitMetaTemplate}

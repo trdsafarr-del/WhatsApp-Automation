@@ -101,6 +101,8 @@ function readWhatsAppCloudEnv(env: NodeJS.ProcessEnv) {
     'META_WHATSAPP_TOKEN',
   ]);
   const verifyToken = readCleanEnvVar(env, [
+    'META_WEBHOOK_VERIFY',
+    'META_WEBHOOK_VERIFY_TOKEN',
     'WHATSAPP_CLOUD_VERIFY_TOKEN',
     'WHATSAPP_VERIFY_TOKEN',
     'META_VERIFY_TOKEN',
@@ -161,9 +163,11 @@ function hydrateEnvDefaults(settings: AppSettings): AppSettings {
     whatsappCloudWabaId: resolvedWabaId,
     whatsappCloudAccessToken: resolvedAccessToken,
     whatsappCloudVerifyToken:
-      settings.whatsappCloudVerifyToken ||
       waEnv.verifyToken ||
-      DEFAULT_SETTINGS.whatsappCloudVerifyToken,
+      (settings.whatsappCloudVerifyToken &&
+      settings.whatsappCloudVerifyToken !== 'orderpulse_wa_verify'
+        ? settings.whatsappCloudVerifyToken
+        : DEFAULT_SETTINGS.whatsappCloudVerifyToken),
     whatsappCloudAppSecret:
       settings.whatsappCloudAppSecret || waEnv.appSecret || '',
     whatsappCloudApiVersion:
@@ -1770,9 +1774,14 @@ class PersistentStore {
           payload.settings.whatsappCloudAccessToken ||
           '',
         whatsappCloudVerifyToken:
-          this.state.settings.whatsappCloudVerifyToken ||
-          payload.settings.whatsappCloudVerifyToken ||
-          DEFAULT_SETTINGS.whatsappCloudVerifyToken,
+          (this.state.settings.whatsappCloudVerifyToken &&
+          this.state.settings.whatsappCloudVerifyToken !== 'orderpulse_wa_verify' &&
+          this.state.settings.whatsappCloudVerifyToken !== DEFAULT_SETTINGS.whatsappCloudVerifyToken
+            ? this.state.settings.whatsappCloudVerifyToken
+            : payload.settings.whatsappCloudVerifyToken &&
+                payload.settings.whatsappCloudVerifyToken !== 'orderpulse_wa_verify'
+              ? payload.settings.whatsappCloudVerifyToken
+              : DEFAULT_SETTINGS.whatsappCloudVerifyToken),
         whatsappCloudAppSecret:
           this.state.settings.whatsappCloudAppSecret ||
           payload.settings.whatsappCloudAppSecret ||
@@ -1803,6 +1812,26 @@ class PersistentStore {
           ...(payload.settings.whatsappCloudTemplateStatuses || {}),
           ...(this.state.settings.whatsappCloudTemplateStatuses || {}),
         },
+        whatsappCloudWebhookVerifiedAt:
+          this.state.settings.whatsappCloudWebhookVerifiedAt ||
+          payload.settings.whatsappCloudWebhookVerifiedAt ||
+          null,
+        whatsappCloudWebhookVerifiedUrl:
+          this.state.settings.whatsappCloudWebhookVerifiedUrl ||
+          payload.settings.whatsappCloudWebhookVerifiedUrl ||
+          null,
+        whatsappCloudWebhookLastEventAt:
+          this.state.settings.whatsappCloudWebhookLastEventAt ||
+          payload.settings.whatsappCloudWebhookLastEventAt ||
+          null,
+        whatsappCloudWebhookLastEventUrl:
+          this.state.settings.whatsappCloudWebhookLastEventUrl ||
+          payload.settings.whatsappCloudWebhookLastEventUrl ||
+          null,
+        whatsappCloudWebhookLastEventType:
+          this.state.settings.whatsappCloudWebhookLastEventType ||
+          payload.settings.whatsappCloudWebhookLastEventType ||
+          null,
         whatsappMode:
           this.state.settings.whatsappMode === 'cloud_api' ||
           payload.settings.whatsappMode === 'cloud_api'

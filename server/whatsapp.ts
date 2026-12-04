@@ -471,11 +471,22 @@ class WhatsAppManager {
       cloudQualityRating: settings.whatsappCloudQualityRating || null,
       cloudApiVersion: settings.whatsappCloudApiVersion || 'v21.0',
       cloudVerifyToken:
-        settings.whatsappCloudVerifyToken || DEFAULT_SETTINGS.whatsappCloudVerifyToken || 'orderpulse_wa_verify',
+        (settings.whatsappCloudVerifyToken &&
+        settings.whatsappCloudVerifyToken !== 'orderpulse_wa_verify'
+          ? settings.whatsappCloudVerifyToken
+          : null) ||
+        DEFAULT_SETTINGS.whatsappCloudVerifyToken ||
+        'prestair_verify_2026',
       cloudHasAppSecret: Boolean(settings.whatsappCloudAppSecret),
       cloudTemplateName: settings.whatsappCloudTemplateName || '',
       cloudTemplateLanguage: settings.whatsappCloudTemplateLanguage || 'en',
       cloudTemplateStatuses: settings.whatsappCloudTemplateStatuses || {},
+      cloudWebhookVerified: Boolean(settings.whatsappCloudWebhookVerifiedAt),
+      cloudWebhookVerifiedAt: settings.whatsappCloudWebhookVerifiedAt || null,
+      cloudWebhookVerifiedUrl: settings.whatsappCloudWebhookVerifiedUrl || null,
+      cloudWebhookLastEventAt: settings.whatsappCloudWebhookLastEventAt || null,
+      cloudWebhookLastEventUrl: settings.whatsappCloudWebhookLastEventUrl || null,
+      cloudWebhookLastEventType: settings.whatsappCloudWebhookLastEventType || null,
     };
 
     if (cloudActive) {

@@ -144,6 +144,11 @@ export interface AppSettings {
   whatsappCloudTemplateStatuses?: Partial<
     Record<WhatsAppTemplateKey, MetaTemplateStatusRecord>
   >;
+  whatsappCloudWebhookVerifiedAt?: string | null;
+  whatsappCloudWebhookVerifiedUrl?: string | null;
+  whatsappCloudWebhookLastEventAt?: string | null;
+  whatsappCloudWebhookLastEventUrl?: string | null;
+  whatsappCloudWebhookLastEventType?: string | null;
   defaultCountryCode: string;
   autoSendPollOnNewOrder: boolean;
   autoCancelInShopify: boolean;
@@ -213,6 +218,12 @@ export interface WhatsAppState {
   cloudTemplateStatuses?: Partial<
     Record<WhatsAppTemplateKey, MetaTemplateStatusRecord>
   >;
+  cloudWebhookVerified?: boolean;
+  cloudWebhookVerifiedAt?: string | null;
+  cloudWebhookVerifiedUrl?: string | null;
+  cloudWebhookLastEventAt?: string | null;
+  cloudWebhookLastEventUrl?: string | null;
+  cloudWebhookLastEventType?: string | null;
   lastError: string | null;
 }
 
