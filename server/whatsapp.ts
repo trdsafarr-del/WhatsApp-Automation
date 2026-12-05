@@ -1822,7 +1822,7 @@ class WhatsAppManager {
 
   private async sendLifecycleStageNotice(
     order: OrderRecord,
-    stage: 'out_for_delivery' | 'order_delivered' | 'order_cancelled'
+    stage: 'order_confirmed' | 'out_for_delivery' | 'order_delivered' | 'order_cancelled'
   ): Promise<OrderRecord> {
     const lockKey = `${stage}:${order.id}`;
     if (this.inFlightLifecycle.has(lockKey)) {
@@ -1834,6 +1834,7 @@ class WhatsAppManager {
       const current = store.getOrderById(order.id) || order;
       const settings = store.getSettings();
 
+      if (stage === 'order_confirmed' && current.confirmNoticeSentAt) return current;
       if (stage === 'out_for_delivery' && current.outForDeliverySentAt) return current;
       if (stage === 'order_delivered' && current.deliveredNoticeSentAt) return current;
       if (stage === 'order_cancelled' && current.cancelNoticeSentAt) return current;
@@ -1846,23 +1847,27 @@ class WhatsAppManager {
       if (!targetJid) return current;
 
       const templateStr =
-        stage === 'out_for_delivery'
-          ? settings.outForDeliveryMessageTemplate ||
-            DEFAULT_SETTINGS.outForDeliveryMessageTemplate ||
-            'Hi {{customer_name}}, your order {{order_number}} from {{shop_name}} is out for delivery today!'
-          : stage === 'order_delivered'
-            ? settings.deliveredMessageTemplate ||
-              DEFAULT_SETTINGS.deliveredMessageTemplate ||
-              'Hi {{customer_name}}, your order {{order_number}} from {{shop_name}} has been delivered!'
-            : settings.cancelReplyMessage || DEFAULT_SETTINGS.cancelReplyMessage;
+        stage === 'order_confirmed'
+          ? settings.confirmReplyMessage || DEFAULT_SETTINGS.confirmReplyMessage
+          : stage === 'out_for_delivery'
+            ? settings.outForDeliveryMessageTemplate ||
+              DEFAULT_SETTINGS.outForDeliveryMessageTemplate ||
+              'Hi {{customer_name}}, your order {{order_number}} from {{shop_name}} is out for delivery today!'
+            : stage === 'order_delivered'
+              ? settings.deliveredMessageTemplate ||
+                DEFAULT_SETTINGS.deliveredMessageTemplate ||
+                'Hi {{customer_name}}, your order {{order_number}} from {{shop_name}} has been delivered!'
+              : settings.cancelReplyMessage || DEFAULT_SETTINGS.cancelReplyMessage;
 
       const fallbackText = formatOrderTemplate(templateStr, current, settings);
       const stageLabel =
-        stage === 'out_for_delivery'
-          ? 'Out for Delivery'
-          : stage === 'order_delivered'
-            ? 'Delivered'
-            : 'Order Cancelled';
+        stage === 'order_confirmed'
+          ? 'Order Confirmed'
+          : stage === 'out_for_delivery'
+            ? 'Out for Delivery'
+            : stage === 'order_delivered'
+              ? 'Delivered'
+              : 'Order Cancelled';
 
       if (isWhatsAppCloudActive(settings)) {
         const sent = await sendWhatsAppCloudLifecycleNotification(
@@ -1876,10 +1881,12 @@ class WhatsAppManager {
             actor: 'system',
             message: `${stageLabel} WhatsApp Cloud API error: ${sent.error || 'failed'}`,
           });
+          await store.flushRemote();
           return store.getOrderById(current.id) || current;
         }
         const now = new Date().toISOString();
         current.whatsappTargetJid = targetJid;
+        if (stage === 'order_confirmed') current.confirmNoticeSentAt = now;
         if (stage === 'out_for_delivery') current.outForDeliverySentAt = now;
         if (stage === 'order_delivered') current.deliveredNoticeSentAt = now;
         if (stage === 'order_cancelled') current.cancelNoticeSentAt = now;
@@ -1912,6 +1919,7 @@ class WhatsAppManager {
       await this.sock.sendMessage(targetJid, { text: fallbackText });
       const now = new Date().toISOString();
       current.whatsappTargetJid = targetJid;
+      if (stage === 'order_confirmed') current.confirmNoticeSentAt = now;
       if (stage === 'out_for_delivery') current.outForDeliverySentAt = now;
       if (stage === 'order_delivered') current.deliveredNoticeSentAt = now;
       if (stage === 'order_cancelled') current.cancelNoticeSentAt = now;
@@ -1931,6 +1939,10 @@ class WhatsAppManager {
     } finally {
       this.inFlightLifecycle.delete(lockKey);
     }
+  }
+
+  async dispatchOrderConfirmedNotice(order: OrderRecord): Promise<OrderRecord> {
+    return this.sendLifecycleStageNotice(order, 'order_confirmed');
   }
 
   async dispatchOutForDeliveryMessage(order: OrderRecord): Promise<OrderRecord> {
@@ -2075,6 +2087,15 @@ class WhatsAppManager {
             : resolution.decision === 'confirm'
               ? `Confirmation WhatsApp Cloud API message sent to ${order.customerPhone}`
               : `Cancellation WhatsApp Cloud API message sent to ${order.customerPhone}`,
+        });
+        await store.flushRemote();
+      } else {
+        store.appendOrderEvent(order.id, {
+          actor: 'system',
+          message:
+            resolution.decision === 'confirm'
+              ? `Order Confirmed WhatsApp Cloud API error: ${sent.error || 'failed'}`
+              : `Order Cancelled WhatsApp Cloud API error: ${sent.error || 'failed'}`,
         });
         await store.flushRemote();
       }

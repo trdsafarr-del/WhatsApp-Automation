@@ -602,7 +602,7 @@ export async function sendWhatsAppCloudLifecycleNotification(
   const approved = getApprovedMetaTemplate(settings, templateKey);
   if (approved) {
     const parameters = buildMetaTemplateSendParameters(templateKey, order, settings);
-    return postMetaCloudMessage(
+    const tplResult = await postMetaCloudMessage(
       settings,
       {
         to,
@@ -620,6 +620,19 @@ export async function sendWhatsAppCloudLifecycleNotification(
       },
       approved.name
     );
+    if (tplResult.ok) {
+      return tplResult;
+    }
+    // Fallback to direct text message (works inside 24h customer reply window) if template send fails
+    const fallbackRes = await sendWhatsAppCloudTextMessage(
+      settings,
+      order.customerPhone,
+      fallbackBodyText
+    );
+    if (fallbackRes.ok) {
+      return fallbackRes;
+    }
+    return tplResult;
   }
 
   return sendWhatsAppCloudTextMessage(settings, order.customerPhone, fallbackBodyText);

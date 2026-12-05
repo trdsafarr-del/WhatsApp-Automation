@@ -456,7 +456,11 @@ export async function syncDelhiveryOrdersNow(
   orders: OrderRecord[],
   settings: AppSettings,
   saveOrder: (order: OrderRecord) => void,
-  savePickupPincode?: (pincode: string) => void
+  savePickupPincode?: (pincode: string) => void,
+  onLifecycleDetected?: (
+    order: OrderRecord,
+    stage: 'out_for_delivery' | 'order_delivered'
+  ) => Promise<void>
 ): Promise<{
   ok: boolean;
   trackedCount: number;
@@ -557,6 +561,33 @@ export async function syncDelhiveryOrdersNow(
       if (track.lastScanAt && order.lastCourierScanAt !== track.lastScanAt) {
         order.lastCourierScanAt = track.lastScanAt;
         modified = true;
+      }
+
+      if (
+        onLifecycleDetected &&
+        order.customerPhone?.trim() &&
+        !order.shopifyCancelledAt &&
+        order.pollStatus !== 'cancelled_by_user'
+      ) {
+        const scanRefMs = Date.parse(
+          track.deliveredAt || track.lastScanAt || order.fulfilledAt || order.createdAt
+        );
+        const nowMs = Date.now();
+        if (
+          track.shipmentStatus === 'out_for_delivery' &&
+          !order.outForDeliverySentAt &&
+          settings.autoSendOutForDeliveryMessage !== false &&
+          (!Number.isFinite(scanRefMs) || nowMs - scanRefMs <= 72 * 60 * 60 * 1000)
+        ) {
+          await onLifecycleDetected(order, 'out_for_delivery');
+        } else if (
+          track.shipmentStatus === 'delivered' &&
+          !order.deliveredNoticeSentAt &&
+          settings.autoSendDeliveredMessage !== false &&
+          (!Number.isFinite(scanRefMs) || nowMs - scanRefMs <= 48 * 60 * 60 * 1000)
+        ) {
+          await onLifecycleDetected(order, 'order_delivered');
+        }
       }
     }
 

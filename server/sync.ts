@@ -4,6 +4,8 @@ import {
   isOrderOnOrAfterStartDate,
   shouldAutoCancelOpenShopifyOrder,
   shouldAutoDispatchPoll,
+  shouldAutoSendCancelled,
+  shouldAutoSendConfirmed,
   shouldAutoSendDelivered,
   shouldAutoSendOutForDelivery,
   shouldAutoSendTracking,
@@ -137,6 +139,18 @@ export async function syncShopifyOrdersNow(
 
           if (
             whatsappManager.isConnected() &&
+            shouldAutoSendCancelled(undefined, parsed, settings)
+          ) {
+            await whatsappManager.dispatchOrderCancelledNotice(parsed);
+          } else if (
+            whatsappManager.isConnected() &&
+            shouldAutoSendConfirmed(undefined, parsed, settings)
+          ) {
+            await whatsappManager.dispatchOrderConfirmedNotice(parsed);
+          }
+
+          if (
+            whatsappManager.isConnected() &&
             shouldAutoSendDelivered(undefined, parsed, settings)
           ) {
             await whatsappManager.dispatchDeliveredMessage(parsed);
@@ -151,6 +165,10 @@ export async function syncShopifyOrdersNow(
             shipmentStatus: existing.shipmentStatus,
             outForDeliverySentAt: existing.outForDeliverySentAt,
             deliveredNoticeSentAt: existing.deliveredNoticeSentAt,
+            pollStatus: existing.pollStatus,
+            shopifyCancelledAt: existing.shopifyCancelledAt,
+            confirmNoticeSentAt: existing.confirmNoticeSentAt,
+            cancelNoticeSentAt: existing.cancelNoticeSentAt,
           };
 
           const preserveLocalDecision = shouldPreserveRecentLocalTags(existing);
@@ -285,6 +303,18 @@ export async function syncShopifyOrdersNow(
 
           if (
             whatsappManager.isConnected() &&
+            shouldAutoSendCancelled(prevLifecycleSnapshot, existing, settings)
+          ) {
+            await whatsappManager.dispatchOrderCancelledNotice(existing);
+          } else if (
+            whatsappManager.isConnected() &&
+            shouldAutoSendConfirmed(prevLifecycleSnapshot, existing, settings)
+          ) {
+            await whatsappManager.dispatchOrderConfirmedNotice(existing);
+          }
+
+          if (
+            whatsappManager.isConnected() &&
             shouldAutoSendDelivered(prevLifecycleSnapshot, existing, settings)
           ) {
             await whatsappManager.dispatchDeliveredMessage(existing);
@@ -308,6 +338,13 @@ export async function syncShopifyOrdersNow(
                 ? `Shopify order ${activeOrder.orderNumber} verified already cancelled in Shopify`
                 : `Shopify order ${activeOrder.orderNumber} auto-cancelled in Shopify (inventory restocked)`,
             });
+            if (
+              whatsappManager.isConnected() &&
+              !activeOrder.cancelNoticeSentAt &&
+              settings.autoSendOrderStatusNotifications !== false
+            ) {
+              await whatsappManager.dispatchOrderCancelledNotice(activeOrder);
+            }
             cancelledInShopifyCount += 1;
           } else if (cancelRes.error) {
             store.appendOrderEvent(activeOrder.id, {
@@ -331,10 +368,20 @@ export async function syncShopifyOrdersNow(
             store.getOrders(),
             store.getSettings(),
             (order) => store.upsertOrder(order),
-            (pin) => store.updateSettings({ delhiveryPickupPincode: pin })
+            (pin) => store.updateSettings({ delhiveryPickupPincode: pin }),
+            async (order, stage) => {
+              if (!whatsappManager.isConnected()) return;
+              if (stage === 'out_for_delivery') {
+                await whatsappManager.dispatchOutForDeliveryMessage(order);
+              } else if (stage === 'order_delivered') {
+                await whatsappManager.dispatchDeliveredMessage(order);
+              }
+            }
           );
         }
       }
+
+      await store.flushRemote();
 
       return {
         ok: true,

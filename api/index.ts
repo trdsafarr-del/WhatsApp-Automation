@@ -2,8 +2,11 @@ import express, { type NextFunction, type Request, type Response } from 'express
 import {
   computeOrderMetrics,
   extractShopifyTrackingInfo,
+  inferInitialPollStatus,
   mergeShopifyTags,
   shouldAutoDispatchPoll,
+  shouldAutoSendCancelled,
+  shouldAutoSendConfirmed,
   shouldAutoSendDelivered,
   shouldAutoSendOutForDelivery,
   shouldAutoSendTracking,
@@ -326,7 +329,15 @@ app.post('/api/delhivery/sync', async (_req: Request, res: Response) => {
     store.getOrders(),
     store.getSettings(),
     (order) => store.upsertOrder(order),
-    (pin) => store.updateSettings({ delhiveryPickupPincode: pin })
+    (pin) => store.updateSettings({ delhiveryPickupPincode: pin }),
+    async (order, stage) => {
+      if (!whatsappManager.isConnected()) return;
+      if (stage === 'out_for_delivery') {
+        await whatsappManager.dispatchOutForDeliveryMessage(order);
+      } else if (stage === 'order_delivered') {
+        await whatsappManager.dispatchDeliveredMessage(order);
+      }
+    }
   );
   await store.flushRemote();
   if (!result.ok) {
@@ -446,7 +457,7 @@ app.post('/api/webhooks/shopify/orders-create', async (req: RawBodyRequest, res:
   res.status(200).json({ ok: true, order: store.getOrderById(order.id) });
 });
 
-app.post('/api/webhooks/shopify/orders-updated', async (req: RawBodyRequest, res: Response) => {
+const handleShopifyOrderUpdatedWebhook = async (req: RawBodyRequest, res: Response) => {
   await store.ensureHydrated();
   const settings = store.getSettings();
   const hmac = req.header('X-Shopify-Hmac-Sha256');
@@ -473,6 +484,14 @@ app.post('/api/webhooks/shopify/orders-updated', async (req: RawBodyRequest, res
     if (shouldAutoDispatchPoll(parsed, settings)) {
       await whatsappManager.dispatchOrderPoll(parsed);
     }
+    if (whatsappManager.isConnected() && shouldAutoSendCancelled(undefined, parsed, settings)) {
+      await whatsappManager.dispatchOrderCancelledNotice(parsed);
+    } else if (
+      whatsappManager.isConnected() &&
+      shouldAutoSendConfirmed(undefined, parsed, settings)
+    ) {
+      await whatsappManager.dispatchOrderConfirmedNotice(parsed);
+    }
     if (whatsappManager.isConnected() && shouldAutoSendTracking(undefined, parsed, settings, tracking.fulfilledAt)) {
       await whatsappManager.dispatchTrackingMessage(parsed);
     }
@@ -496,10 +515,27 @@ app.post('/api/webhooks/shopify/orders-updated', async (req: RawBodyRequest, res
     shipmentStatus: existing.shipmentStatus,
     outForDeliverySentAt: existing.outForDeliverySentAt,
     deliveredNoticeSentAt: existing.deliveredNoticeSentAt,
+    pollStatus: existing.pollStatus,
+    shopifyCancelledAt: existing.shopifyCancelledAt,
+    confirmNoticeSentAt: existing.confirmNoticeSentAt,
+    cancelNoticeSentAt: existing.cancelNoticeSentAt,
   };
   if (payload.tags !== undefined) existing.shopifyTags = payload.tags;
   if (!shouldPreserveRecentLocalNote(existing) && payload.note !== undefined) {
     existing.orderNote = parsed.orderNote;
+  }
+  if (parsed.financialStatus) existing.financialStatus = parsed.financialStatus;
+  if (parsed.shopifyCancelledAt) {
+    existing.shopifyCancelledAt = parsed.shopifyCancelledAt;
+    existing.pollStatus = 'cancelled_by_user';
+  } else {
+    const externalStatus = inferInitialPollStatus(payload, settings);
+    if (
+      (existing.pollStatus === 'queued' || existing.pollStatus === 'poll_sent') &&
+      (externalStatus === 'confirmed' || externalStatus === 'cancelled_by_user')
+    ) {
+      existing.pollStatus = externalStatus;
+    }
   }
   existing.fulfillmentStatus = parsed.fulfillmentStatus ?? null;
   existing.shipmentStatus = parsed.shipmentStatus ?? null;
@@ -517,6 +553,18 @@ app.post('/api/webhooks/shopify/orders-updated', async (req: RawBodyRequest, res
 
   if (whatsappManager.isConnected() && shouldAutoDispatchPoll(existing, settings)) {
     await whatsappManager.dispatchOrderPoll(existing);
+  }
+
+  if (
+    whatsappManager.isConnected() &&
+    shouldAutoSendCancelled(prevLifecycleSnapshot, existing, settings)
+  ) {
+    await whatsappManager.dispatchOrderCancelledNotice(existing);
+  } else if (
+    whatsappManager.isConnected() &&
+    shouldAutoSendConfirmed(prevLifecycleSnapshot, existing, settings)
+  ) {
+    await whatsappManager.dispatchOrderConfirmedNotice(existing);
   }
 
   if (
@@ -542,7 +590,10 @@ app.post('/api/webhooks/shopify/orders-updated', async (req: RawBodyRequest, res
 
   await store.flushRemote();
   res.status(200).json({ ok: true, order: store.getOrderById(existing.id) });
-});
+};
+
+app.post('/api/webhooks/shopify/orders-updated', handleShopifyOrderUpdatedWebhook);
+app.post('/api/webhooks/shopify/orders-cancelled', handleShopifyOrderUpdatedWebhook);
 
 app.post('/api/orders/:id/resend-poll', async (req: Request, res: Response) => {
   await store.ensureHydrated();

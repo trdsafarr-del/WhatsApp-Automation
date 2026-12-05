@@ -658,6 +658,83 @@ export function shouldAutoSendDelivered(
 }
 
 /**
+ * Determines whether an order transitioning to Cancelled (in Shopify or via dashboard/sync)
+ * should automatically send a real-time WhatsApp cancellation confirmation to the customer.
+ */
+export function shouldAutoSendCancelled(
+  prevOrder:
+    | Pick<OrderRecord, 'pollStatus' | 'shopifyCancelledAt' | 'cancelNoticeSentAt'>
+    | undefined,
+  nextOrder: Pick<
+    OrderRecord,
+    | 'pollStatus'
+    | 'shopifyCancelledAt'
+    | 'cancelNoticeSentAt'
+    | 'customerPhone'
+    | 'respondedAt'
+    | 'createdAt'
+  >,
+  settings: Pick<AppSettings, 'autoSendOrderStatusNotifications'>,
+  nowMs = Date.now()
+): boolean {
+  if (settings.autoSendOrderStatusNotifications === false) return false;
+  if (!nextOrder.customerPhone?.trim()) return false;
+  if (nextOrder.cancelNoticeSentAt || prevOrder?.cancelNoticeSentAt) return false;
+
+  const nextIsCancelled =
+    Boolean(nextOrder.shopifyCancelledAt) || nextOrder.pollStatus === 'cancelled_by_user';
+  if (!nextIsCancelled) return false;
+
+  const refIso = nextOrder.shopifyCancelledAt || nextOrder.respondedAt || nextOrder.createdAt;
+  const refMs = Date.parse(refIso);
+  const isRecent = !Number.isFinite(refMs) || nowMs - refMs <= 24 * 60 * 60 * 1000;
+
+  if (prevOrder) {
+    const prevIsCancelled =
+      Boolean(prevOrder.shopifyCancelledAt) || prevOrder.pollStatus === 'cancelled_by_user';
+    if (!prevIsCancelled) return true;
+    // Also recover recent cancellations (< 24h) whose notice was never sent (e.g. cancelled in Shopify before fix)
+    return Boolean(nextOrder.shopifyCancelledAt) && isRecent;
+  }
+
+  return isRecent;
+}
+
+/**
+ * Determines whether an order confirmed externally (e.g. tagged confirm in Shopify Admin)
+ * should automatically send a real-time WhatsApp confirmation update to the customer.
+ */
+export function shouldAutoSendConfirmed(
+  prevOrder:
+    | Pick<OrderRecord, 'pollStatus' | 'shopifyCancelledAt' | 'confirmNoticeSentAt'>
+    | undefined,
+  nextOrder: Pick<
+    OrderRecord,
+    | 'pollStatus'
+    | 'shopifyCancelledAt'
+    | 'confirmNoticeSentAt'
+    | 'customerPhone'
+    | 'respondedAt'
+    | 'createdAt'
+  >,
+  settings: Pick<AppSettings, 'autoSendOrderStatusNotifications'>,
+  nowMs = Date.now()
+): boolean {
+  if (settings.autoSendOrderStatusNotifications === false) return false;
+  if (!nextOrder.customerPhone?.trim()) return false;
+  if (nextOrder.confirmNoticeSentAt || prevOrder?.confirmNoticeSentAt) return false;
+  if (nextOrder.shopifyCancelledAt || nextOrder.pollStatus !== 'confirmed') return false;
+
+  if (prevOrder) {
+    return prevOrder.pollStatus !== 'confirmed';
+  }
+
+  const refMs = Date.parse(nextOrder.respondedAt || nextOrder.createdAt);
+  if (!Number.isFinite(refMs)) return false;
+  return nowMs - refMs <= 24 * 60 * 60 * 1000;
+}
+
+/**
  * Classifies whether a WhatsApp send error is transient (socket drop / timeout / reconnect)
  * so the order remains queued for automatic retry rather than permanently failing.
  */
@@ -1876,14 +1953,36 @@ export function mergeProgressedOrderRecords(
     winner = secondary;
     loser = primary;
   } else if (rankSecondary === rankPrimary) {
-    const score = (o: OrderRecord) =>
-      (o.respondedAt ? 8 : 0) +
-      (o.pollSentAt ? 4 : 0) +
-      (o.trackingSentAt ? 2 : 0) +
-      (o.events?.length || 0) * 0.01;
-    if (score(secondary) > score(primary)) {
+    const primaryRespMs = primary.respondedAt ? Date.parse(primary.respondedAt) : 0;
+    const secondaryRespMs = secondary.respondedAt ? Date.parse(secondary.respondedAt) : 0;
+    const primaryHasCancel = Boolean(primary.shopifyCancelledAt || primary.pollStatus === 'cancelled_by_user');
+    const secondaryHasCancel = Boolean(secondary.shopifyCancelledAt || secondary.pollStatus === 'cancelled_by_user');
+
+    if (secondaryHasCancel && !primaryHasCancel) {
       winner = secondary;
       loser = primary;
+    } else if (primaryHasCancel && !secondaryHasCancel) {
+      winner = primary;
+      loser = secondary;
+    } else if (
+      Number.isFinite(secondaryRespMs) &&
+      Number.isFinite(primaryRespMs) &&
+      secondaryRespMs !== primaryRespMs
+    ) {
+      if (secondaryRespMs > primaryRespMs) {
+        winner = secondary;
+        loser = primary;
+      }
+    } else {
+      const score = (o: OrderRecord) =>
+        (o.respondedAt ? 8 : 0) +
+        (o.pollSentAt ? 4 : 0) +
+        (o.trackingSentAt ? 2 : 0) +
+        (o.events?.length || 0) * 0.01;
+      if (score(secondary) > score(primary)) {
+        winner = secondary;
+        loser = primary;
+      }
     }
   }
 
