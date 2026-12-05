@@ -1812,26 +1812,35 @@ class PersistentStore {
           ...(payload.settings.whatsappCloudTemplateStatuses || {}),
           ...(this.state.settings.whatsappCloudTemplateStatuses || {}),
         },
-        whatsappCloudWebhookVerifiedAt:
-          this.state.settings.whatsappCloudWebhookVerifiedAt ||
-          payload.settings.whatsappCloudWebhookVerifiedAt ||
-          null,
-        whatsappCloudWebhookVerifiedUrl:
-          this.state.settings.whatsappCloudWebhookVerifiedUrl ||
-          payload.settings.whatsappCloudWebhookVerifiedUrl ||
-          null,
-        whatsappCloudWebhookLastEventAt:
-          this.state.settings.whatsappCloudWebhookLastEventAt ||
-          payload.settings.whatsappCloudWebhookLastEventAt ||
-          null,
-        whatsappCloudWebhookLastEventUrl:
-          this.state.settings.whatsappCloudWebhookLastEventUrl ||
-          payload.settings.whatsappCloudWebhookLastEventUrl ||
-          null,
-        whatsappCloudWebhookLastEventType:
-          this.state.settings.whatsappCloudWebhookLastEventType ||
-          payload.settings.whatsappCloudWebhookLastEventType ||
-          null,
+        ...(() => {
+          const localVerifiedAt = this.state.settings.whatsappCloudWebhookVerifiedAt || null;
+          const remoteVerifiedAt = payload.settings.whatsappCloudWebhookVerifiedAt || null;
+          const useRemoteVerified =
+            Boolean(remoteVerifiedAt) &&
+            (!localVerifiedAt ||
+              Date.parse(remoteVerifiedAt || '') >= Date.parse(localVerifiedAt || ''));
+
+          const localEventAt = this.state.settings.whatsappCloudWebhookLastEventAt || null;
+          const remoteEventAt = payload.settings.whatsappCloudWebhookLastEventAt || null;
+          const useRemoteEvent =
+            Boolean(remoteEventAt) &&
+            (!localEventAt ||
+              Date.parse(remoteEventAt || '') >= Date.parse(localEventAt || ''));
+
+          return {
+            whatsappCloudWebhookVerifiedAt: useRemoteVerified ? remoteVerifiedAt : localVerifiedAt,
+            whatsappCloudWebhookVerifiedUrl: useRemoteVerified
+              ? payload.settings.whatsappCloudWebhookVerifiedUrl || null
+              : this.state.settings.whatsappCloudWebhookVerifiedUrl || null,
+            whatsappCloudWebhookLastEventAt: useRemoteEvent ? remoteEventAt : localEventAt,
+            whatsappCloudWebhookLastEventUrl: useRemoteEvent
+              ? payload.settings.whatsappCloudWebhookLastEventUrl || null
+              : this.state.settings.whatsappCloudWebhookLastEventUrl || null,
+            whatsappCloudWebhookLastEventType: useRemoteEvent
+              ? payload.settings.whatsappCloudWebhookLastEventType || null
+              : this.state.settings.whatsappCloudWebhookLastEventType || null,
+          };
+        })(),
         whatsappMode:
           this.state.settings.whatsappMode === 'cloud_api' ||
           payload.settings.whatsappMode === 'cloud_api'

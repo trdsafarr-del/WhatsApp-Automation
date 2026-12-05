@@ -771,6 +771,10 @@ export function WhatsAppQrView({
 
             const verifiedHost = extractHost(verifiedUrl);
             const lastEventHost = extractHost(lastEventUrl);
+            const activeWebhookHost = lastEventHost || verifiedHost || null;
+            const activeWebhookUrl = lastEventUrl || verifiedUrl || null;
+            const hasVerifiedAnywhere = Boolean(verifiedAt && verifiedHost);
+            const hasLiveEventAnywhere = Boolean(lastEventAt && lastEventHost);
             const isVerifiedOnCurrentHost = Boolean(
               verifiedAt && verifiedHost && currentHost && verifiedHost === currentHost
             );
@@ -778,24 +782,21 @@ export function WhatsAppQrView({
               lastEventAt && lastEventHost && currentHost && lastEventHost === currentHost
             );
             const metaConfiguredHost = extractHost(metaConfiguredWebhookUrl);
-            const isMetaPointingElsewhere = Boolean(
+            const isMetaHubForwarding = Boolean(
               metaConfiguredWebhookUrl &&
                 metaConfiguredHost &&
-                currentHost &&
-                metaConfiguredHost !== currentHost
+                activeWebhookHost &&
+                metaConfiguredHost !== activeWebhookHost &&
+                (hasLiveEventAnywhere || hasVerifiedAnywhere)
+            );
+            const isMetaPointingElsewhereUnverified = Boolean(
+              metaConfiguredWebhookUrl &&
+                metaConfiguredHost &&
+                !hasLiveEventAnywhere &&
+                !hasVerifiedAnywhere
             );
             const isWebhookConfiguredBothSides = Boolean(
-              isCloudModeLive &&
-                !isMetaPointingElsewhere &&
-                (isVerifiedOnCurrentHost || isEventOnCurrentHost)
-            );
-            const isVerifiedOnDifferentHost = Boolean(
-              isMetaPointingElsewhere ||
-                (verifiedAt &&
-                  verifiedHost &&
-                  currentHost &&
-                  verifiedHost !== currentHost &&
-                  !isEventOnCurrentHost)
+              isCloudModeLive && (hasLiveEventAnywhere || hasVerifiedAnywhere)
             );
 
             const handleRealWebhookCheck = async () => {
@@ -814,33 +815,36 @@ export function WhatsAppQrView({
               const resVerifiedHost = extractHost(res.webhookVerifiedUrl);
               const resEventHost = extractHost(res.webhookLastEventUrl);
               const resMetaHost = extractHost(res.metaConfiguredWebhookUrl);
-              const metaPointsElsewhereNow = Boolean(
-                res.metaConfiguredWebhookUrl && resMetaHost && resMetaHost !== currentHost
-              );
-              const matchedNow = Boolean(
-                !metaPointsElsewhereNow &&
-                  ((res.webhookVerifiedAt && resVerifiedHost === currentHost) ||
-                    (res.webhookLastEventAt && resEventHost === currentHost))
-              );
-              if (metaPointsElsewhereNow) {
-                setWebhookCheckFeedback({
-                  ok: false,
-                  text: `Meta is currently sending all WhatsApp replies to ${res.metaConfiguredWebhookUrl} — NOT this server (${webhookCallbackUrl}). Change Callback URL in Meta Developers → WhatsApp → Configuration → Webhook to the URL below and click Verify and Save.`,
-                });
-              } else if (isCloudModeLive && matchedNow) {
+              const resActiveHost = resEventHost || resVerifiedHost || null;
+              const resHasLiveEvent = Boolean(res.webhookLastEventAt && resEventHost);
+              const resHasVerified = Boolean(res.webhookVerifiedAt && resVerifiedHost);
+
+              if (isCloudModeLive && (resHasLiveEvent || resHasVerified)) {
+                const viaHubNote =
+                  res.metaConfiguredWebhookUrl &&
+                  resMetaHost &&
+                  resActiveHost &&
+                  resMetaHost !== resActiveHost
+                    ? ` (forwarded via ${res.metaConfiguredWebhookUrl})`
+                    : '';
+                const targetSummary =
+                  res.webhookLastEventUrl || res.webhookVerifiedUrl || webhookCallbackUrl;
+                const liveDetail = resHasLiveEvent
+                  ? ` Last live event (${res.webhookLastEventType || 'webhook'}) received at ${formatWebhookTime(res.webhookLastEventAt)}.`
+                  : '';
                 setWebhookCheckFeedback({
                   ok: true,
-                  text: `Webhook Configured Success! Meta verified ${res.webhookVerifiedUrl || webhookCallbackUrl}.`,
+                  text: `Webhook Configured Success! Active on ${targetSummary}${viaHubNote}.${liveDetail}`,
                 });
-              } else if (res.webhookVerifiedAt && resVerifiedHost && resVerifiedHost !== currentHost) {
+              } else if (res.metaConfiguredWebhookUrl) {
                 setWebhookCheckFeedback({
                   ok: false,
-                  text: `Meta verified a DIFFERENT URL (${res.webhookVerifiedUrl}), not this server (${webhookCallbackUrl}). Paste the URL below into Meta Developers → Verify and Save.`,
+                  text: `Meta sends webhooks to ${res.metaConfiguredWebhookUrl}, but no event or verification has reached this app yet. Make sure your forwarder sends to ${webhookCallbackUrl} or verify it directly in Meta.`,
                 });
               } else {
                 setWebhookCheckFeedback({
                   ok: false,
-                  text: `Not connected yet — Meta has not sent a verification request to ${webhookCallbackUrl} yet. Copy the exact URL & Verify Token below into Meta Developers → WhatsApp → Configuration → Webhook and click Verify and Save.`,
+                  text: `Not connected yet — Meta has not sent a verification request or forwarded event to ${webhookCallbackUrl} yet. Copy the exact URL & Verify Token below into Meta Developers or your Webhook Forwarder.`,
                 });
               }
             };
@@ -859,10 +863,10 @@ export function WhatsAppQrView({
                       <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400" />
                       Webhook Configured Success
                     </span>
-                  ) : isVerifiedOnDifferentHost ? (
+                  ) : isMetaPointingElsewhereUnverified ? (
                     <span className="inline-flex items-center gap-1.5 rounded-md border border-amber-500/40 bg-amber-500/15 px-2.5 py-1 font-mono text-xs font-semibold text-amber-300">
                       <AlertTriangle className="h-3.5 w-3.5 text-amber-400" />
-                      Different URL Verified
+                      Waiting for Forwarded Event
                     </span>
                   ) : (
                     <span className="inline-flex items-center gap-1.5 rounded-md border border-rose-500/40 bg-rose-500/15 px-2.5 py-1 font-mono text-xs font-semibold text-rose-300">
@@ -878,31 +882,45 @@ export function WhatsAppQrView({
                       <CheckCircle2 className="h-5 w-5 text-emerald-400 mt-0.5 shrink-0" />
                       <div className="min-w-0 flex-1">
                         <p className="text-xs font-bold text-emerald-200">
-                          Webhook Configured Success (Both Sides Verified Live)
+                          {isMetaHubForwarding
+                            ? 'Webhook Configured Success (Live via Forwarder Hub)'
+                            : isEventOnCurrentHost || isVerifiedOnCurrentHost
+                              ? 'Webhook Configured Success (Both Sides Verified Live)'
+                              : `Webhook Configured Success (Live & Synced via ${activeWebhookHost})`}
                         </p>
-                        <p className="mt-0.5 text-[11px] text-emerald-300/85">
-                          Meta verified this exact server webhook
-                          {verifiedAt ? ` on ${formatWebhookTime(verifiedAt)}` : ''}.
-                          {isEventOnCurrentHost && lastEventAt
-                            ? ` Last Meta event (${lastEventType || 'webhook'}) received at ${formatWebhookTime(lastEventAt)}.`
-                            : ' Make sure the "messages" field is subscribed in Meta to receive customer Confirm / Cancel taps.'}
+                        <p className="mt-0.5 text-[11px] text-emerald-300/85 break-all">
+                          {hasLiveEventAnywhere ? (
+                            <>
+                              Live Meta events ({lastEventType || 'webhook'}) are arriving on{' '}
+                              <span className="font-mono text-white">{activeWebhookUrl}</span>
+                              {isMetaHubForwarding && metaConfiguredWebhookUrl
+                                ? ` via ${metaConfiguredWebhookUrl}`
+                                : ''}
+                              {lastEventAt ? ` (last event ${formatWebhookTime(lastEventAt)})` : ''}{' '}
+                              and syncing across all dashboards in real time.
+                            </>
+                          ) : (
+                            <>
+                              Verified on{' '}
+                              <span className="font-mono text-white">{verifiedUrl}</span>
+                              {verifiedAt ? ` on ${formatWebhookTime(verifiedAt)}` : ''}. Make sure
+                              the &quot;messages&quot; field is subscribed in Meta to receive
+                              customer Confirm / Cancel taps.
+                            </>
+                          )}
                         </p>
                       </div>
                     </div>
-                  ) : isVerifiedOnDifferentHost ? (
+                  ) : isMetaPointingElsewhereUnverified ? (
                     <div className="rounded-xl border border-amber-500/40 bg-amber-950/35 p-3.5 flex items-start gap-3">
                       <AlertTriangle className="h-5 w-5 text-amber-400 mt-0.5 shrink-0" />
                       <div className="min-w-0 flex-1">
                         <p className="text-xs font-bold text-amber-200">
-                          Webhook Is Verified on Another URL — Not This Host
+                          Meta Points to {metaConfiguredWebhookUrl} — No Event Reached App Yet
                         </p>
                         <p className="mt-0.5 text-[11px] text-amber-200/85 break-all">
-                          Meta is currently pointing to{' '}
-                          <span className="font-mono text-white">
-                            {metaConfiguredWebhookUrl || verifiedUrl}
-                          </span>
-                          , NOT{' '}
-                          <span className="font-mono text-emerald-300">{webhookCallbackUrl}</span>. Paste the full Callback URL below (ending with <span className="font-mono">/api/webhooks/whatsapp/cloud</span>) into Meta Developers → Verify and Save.
+                          Make sure <span className="font-mono text-white">{metaConfiguredWebhookUrl}</span> forwards POST events to{' '}
+                          <span className="font-mono text-emerald-300">{webhookCallbackUrl}</span> (or verify this URL directly in Meta Developers).
                         </p>
                       </div>
                     </div>
@@ -945,6 +963,7 @@ export function WhatsAppQrView({
                             onClick={async () => {
                               setWebhookCheckFeedback(null);
                               setMetaAppSubscribed(null);
+                              setMetaConfiguredWebhookUrl(null);
                               await onResetWebhookStatus();
                             }}
                             className="inline-flex items-center gap-1 rounded-md border border-slate-800 bg-slate-900 px-2 py-1 text-[11px] font-medium text-slate-400 hover:text-rose-300 disabled:opacity-50"
@@ -970,14 +989,14 @@ export function WhatsAppQrView({
                       </div>
 
                       <div className="flex items-center justify-between gap-3 py-1.5">
-                        <span className="text-slate-300">2. Meta Side (Verify &amp; Save Handshake)</span>
+                        <span className="text-slate-300">2. Meta Side (Webhook Endpoint)</span>
                         {isVerifiedOnCurrentHost ? (
                           <span className="font-mono font-semibold text-emerald-400">
                             Verified {formatWebhookTime(verifiedAt)} ✓
                           </span>
-                        ) : isVerifiedOnDifferentHost ? (
-                          <span className="font-mono font-semibold text-amber-300">
-                            Only on {verifiedHost}
+                        ) : hasVerifiedAnywhere ? (
+                          <span className="font-mono font-semibold text-emerald-400">
+                            Active on {verifiedHost} ✓
                           </span>
                         ) : (
                           <span className="font-mono font-semibold text-rose-300">
@@ -988,9 +1007,11 @@ export function WhatsAppQrView({
 
                       <div className="flex items-center justify-between gap-3 py-1.5">
                         <span className="text-slate-300">3. Live Meta Events (POST messages)</span>
-                        {isEventOnCurrentHost ? (
+                        {hasLiveEventAnywhere ? (
                           <span className="font-mono font-semibold text-emerald-400">
-                            Received {formatWebhookTime(lastEventAt)} ✓
+                            {isEventOnCurrentHost
+                              ? `Received ${formatWebhookTime(lastEventAt)} ✓`
+                              : `Live on ${lastEventHost} (${formatWebhookTime(lastEventAt)}) ✓`}
                           </span>
                         ) : (
                           <span className="font-mono text-slate-400">
@@ -1019,11 +1040,13 @@ export function WhatsAppQrView({
                           <span className="text-slate-300 shrink-0">5. Meta Active Callback URL</span>
                           <span
                             className={`font-mono font-semibold truncate ${
-                              isMetaPointingElsewhere ? 'text-rose-300' : 'text-emerald-400'
+                              isMetaPointingElsewhereUnverified ? 'text-amber-300' : 'text-emerald-400'
                             }`}
                             title={metaConfiguredWebhookUrl}
                           >
-                            {metaConfiguredWebhookUrl}
+                            {isMetaHubForwarding
+                              ? `${metaConfiguredWebhookUrl} → ${activeWebhookHost} ✓`
+                              : metaConfiguredWebhookUrl}
                           </span>
                         </div>
                       )}
