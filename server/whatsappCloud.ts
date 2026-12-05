@@ -778,9 +778,10 @@ export function extractInboundCloudWebhookEvents(body: unknown): CloudWebhookInb
         if (!fromDigits) continue;
         const contextMessageId = msg.context?.id ? String(msg.context.id) : null;
 
-        if (msg.type === 'interactive' && msg.interactive?.button_reply) {
-          const btnId = String(msg.interactive.button_reply.id || '').trim();
-          const btnTitle = String(msg.interactive.button_reply.title || '').trim();
+        if (msg.type === 'interactive' && (msg.interactive?.button_reply || msg.interactive?.list_reply)) {
+          const replyObj = msg.interactive.button_reply || msg.interactive.list_reply;
+          const btnId = String(replyObj?.id || '').trim();
+          const btnTitle = String(replyObj?.title || '').trim();
           let buttonDecision: 'confirm' | 'cancel' | null = null;
           let buttonOrderId: string | null = null;
 
@@ -790,6 +791,13 @@ export function extractInboundCloudWebhookEvents(body: unknown): CloudWebhookInb
           } else if (btnId.startsWith('cancel:')) {
             buttonDecision = 'cancel';
             buttonOrderId = btnId.slice('cancel:'.length).trim() || null;
+          } else {
+            const combined = `${btnTitle} ${btnId}`.toLowerCase();
+            if (combined.includes('cancel') || combined.includes('cancil') || combined.includes('cancle')) {
+              buttonDecision = 'cancel';
+            } else if (combined.includes('confirm')) {
+              buttonDecision = 'confirm';
+            }
           }
 
           events.push({
@@ -805,12 +813,17 @@ export function extractInboundCloudWebhookEvents(body: unknown): CloudWebhookInb
 
         // Template Quick-Reply button tap (from approved `orderpulse_order_confirm_poll` template!)
         if (msg.type === 'button' && msg.button) {
-          const payloadText = String(msg.button.payload || msg.button.text || '').trim();
+          const textPart = String(msg.button.text || '').trim();
+          const payloadPart = String(msg.button.payload || '').trim();
+          const payloadText = textPart || payloadPart;
           if (payloadText) {
-            const lower = payloadText.toLowerCase();
+            const lower = `${textPart} ${payloadPart}`.toLowerCase();
             let buttonDecision: 'confirm' | 'cancel' | null = null;
-            if (lower.includes('confirm')) buttonDecision = 'confirm';
-            else if (lower.includes('cancel')) buttonDecision = 'cancel';
+            if (lower.includes('cancel') || lower.includes('cancil') || lower.includes('cancle')) {
+              buttonDecision = 'cancel';
+            } else if (lower.includes('confirm')) {
+              buttonDecision = 'confirm';
+            }
 
             events.push({
               fromDigits,
@@ -1151,9 +1164,11 @@ export function registerWhatsAppCloudRoutes(
     await store.ensureHydrated(true);
     const settings = store.getSettings();
     let metaAppSubscribed: boolean | null = null;
+    let metaConfiguredWebhookUrl: string | null = null;
     let metaCheckNote: string | null = null;
 
     const wabaId = sanitizeMetaNumericId(settings.whatsappCloudWabaId);
+    const phoneNumberId = sanitizeMetaNumericId(settings.whatsappCloudPhoneNumberId);
     const accessToken = String(settings.whatsappCloudAccessToken || '').trim();
     const apiVersion = sanitizeGraphApiVersion(settings.whatsappCloudApiVersion);
 
@@ -1181,6 +1196,37 @@ export function registerWhatsAppCloudRoutes(
       }
     }
 
+    if (phoneNumberId.length >= 5 && accessToken.length >= 16) {
+      try {
+        const phoneRes = await fetch(
+          `${META_GRAPH_HOST}/${apiVersion}/${encodeURIComponent(phoneNumberId)}?fields=webhook_configuration`,
+          {
+            method: 'GET',
+            headers: { Authorization: `Bearer ${accessToken}` },
+            signal: AbortSignal.timeout(8_000),
+          }
+        );
+        const phoneData = (await phoneRes.json().catch(() => ({}))) as {
+          webhook_configuration?: {
+            phone_number?: string;
+            whatsapp_business_account?: string;
+            application?: string;
+          };
+        };
+        if (phoneRes.ok && phoneData.webhook_configuration) {
+          metaConfiguredWebhookUrl =
+            String(
+              phoneData.webhook_configuration.phone_number ||
+                phoneData.webhook_configuration.whatsapp_business_account ||
+                phoneData.webhook_configuration.application ||
+                ''
+            ).trim() || null;
+        }
+      } catch {
+        // Non-fatal Meta Graph check failure
+      }
+    }
+
     res.json({
       ok: true,
       webhookVerifiedAt: settings.whatsappCloudWebhookVerifiedAt || null,
@@ -1189,6 +1235,7 @@ export function registerWhatsAppCloudRoutes(
       webhookLastEventUrl: settings.whatsappCloudWebhookLastEventUrl || null,
       webhookLastEventType: settings.whatsappCloudWebhookLastEventType || null,
       metaAppSubscribed,
+      metaConfiguredWebhookUrl,
       metaCheckNote,
       settings,
       whatsapp: hooks.getState(),
@@ -1463,9 +1510,20 @@ export function registerWhatsAppCloudRoutes(
 
     // Track delivery / read / failure statuses for sent polls & notifications
     const statusEvents = extractCloudWebhookStatusEvents(req.body);
+    let forcedHydrateDone = false;
+    const ensureFreshOnce = async () => {
+      if (forcedHydrateDone) return;
+      forcedHydrateDone = true;
+      await store.ensureHydrated(true).catch(() => {});
+    };
+
     let statusesTracked = 0;
     for (const st of statusEvents) {
-      const order = store.getOrderByWhatsAppMessageId(st.messageId);
+      let order = store.getOrderByWhatsAppMessageId(st.messageId);
+      if (!order) {
+        await ensureFreshOnce();
+        order = store.getOrderByWhatsAppMessageId(st.messageId);
+      }
       if (!order) continue;
 
       const prevStatus = order.whatsappDeliveryStatus || null;
@@ -1508,10 +1566,17 @@ export function registerWhatsAppCloudRoutes(
     let processed = 0;
 
     for (const ev of events) {
-      const targetOrder =
+      const lookupOrder = () =>
         (ev.buttonOrderId ? store.getOrderById(ev.buttonOrderId) : undefined) ||
         (ev.contextMessageId ? store.getOrderByWhatsAppMessageId(ev.contextMessageId) : undefined) ||
         store.findLatestPendingOrderByPhone(ev.fromDigits);
+
+      let targetOrder = lookupOrder();
+      if (!targetOrder) {
+        // Order or newly sent whatsappMessageId may have been written on another host within the 15s cache window
+        await ensureFreshOnce();
+        targetOrder = lookupOrder();
+      }
 
       if (!targetOrder) continue;
 

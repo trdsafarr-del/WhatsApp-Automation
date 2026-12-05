@@ -227,13 +227,20 @@ export function resolvePollVoteAction(
   const confirmTag = settings.confirmTag.trim() || 'confirm';
   const cancelTag = settings.cancelTag.trim() || 'cancelled by user';
 
+  const isNegativeConfirm =
+    normalized.includes('not confirm') ||
+    normalized.includes("don't confirm") ||
+    normalized.includes('dont confirm') ||
+    normalized.includes('no confirm');
+
   const isConfirm =
-    normalized === confirmLabel ||
-    normalized === '1' ||
-    normalized === 'confirm' ||
-    normalized === 'confirmed' ||
-    normalized === 'yes' ||
-    normalized.includes('confirm order');
+    !isNegativeConfirm &&
+    (normalized === confirmLabel ||
+      normalized === '1' ||
+      normalized === 'confirm' ||
+      normalized === 'confirmed' ||
+      normalized === 'yes' ||
+      normalized.includes('confirm'));
 
   const isCancel =
     normalized === cancelLabel ||

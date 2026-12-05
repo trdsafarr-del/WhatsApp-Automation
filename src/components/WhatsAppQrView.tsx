@@ -61,6 +61,7 @@ interface WhatsAppQrViewProps {
     webhookLastEventUrl: string | null;
     webhookLastEventType: string | null;
     metaAppSubscribed: boolean | null;
+    metaConfiguredWebhookUrl?: string | null;
     metaCheckNote?: string | null;
     error?: string;
   }>;
@@ -155,6 +156,7 @@ export function WhatsAppQrView({
     text: string;
   } | null>(null);
   const [metaAppSubscribed, setMetaAppSubscribed] = useState<boolean | null>(null);
+  const [metaConfiguredWebhookUrl, setMetaConfiguredWebhookUrl] = useState<string | null>(null);
 
   useEffect(() => {
     if (whatsapp.cloudPhoneNumberId && !phoneNumberId) {
@@ -775,11 +777,25 @@ export function WhatsAppQrView({
             const isEventOnCurrentHost = Boolean(
               lastEventAt && lastEventHost && currentHost && lastEventHost === currentHost
             );
+            const metaConfiguredHost = extractHost(metaConfiguredWebhookUrl);
+            const isMetaPointingElsewhere = Boolean(
+              metaConfiguredWebhookUrl &&
+                metaConfiguredHost &&
+                currentHost &&
+                metaConfiguredHost !== currentHost
+            );
             const isWebhookConfiguredBothSides = Boolean(
-              isCloudModeLive && (isVerifiedOnCurrentHost || isEventOnCurrentHost)
+              isCloudModeLive &&
+                !isMetaPointingElsewhere &&
+                (isVerifiedOnCurrentHost || isEventOnCurrentHost)
             );
             const isVerifiedOnDifferentHost = Boolean(
-              verifiedAt && verifiedHost && currentHost && verifiedHost !== currentHost && !isEventOnCurrentHost
+              isMetaPointingElsewhere ||
+                (verifiedAt &&
+                  verifiedHost &&
+                  currentHost &&
+                  verifiedHost !== currentHost &&
+                  !isEventOnCurrentHost)
             );
 
             const handleRealWebhookCheck = async () => {
@@ -794,13 +810,24 @@ export function WhatsAppQrView({
                 return;
               }
               setMetaAppSubscribed(res.metaAppSubscribed);
+              setMetaConfiguredWebhookUrl(res.metaConfiguredWebhookUrl || null);
               const resVerifiedHost = extractHost(res.webhookVerifiedUrl);
               const resEventHost = extractHost(res.webhookLastEventUrl);
-              const matchedNow = Boolean(
-                (res.webhookVerifiedAt && resVerifiedHost === currentHost) ||
-                  (res.webhookLastEventAt && resEventHost === currentHost)
+              const resMetaHost = extractHost(res.metaConfiguredWebhookUrl);
+              const metaPointsElsewhereNow = Boolean(
+                res.metaConfiguredWebhookUrl && resMetaHost && resMetaHost !== currentHost
               );
-              if (isCloudModeLive && matchedNow) {
+              const matchedNow = Boolean(
+                !metaPointsElsewhereNow &&
+                  ((res.webhookVerifiedAt && resVerifiedHost === currentHost) ||
+                    (res.webhookLastEventAt && resEventHost === currentHost))
+              );
+              if (metaPointsElsewhereNow) {
+                setWebhookCheckFeedback({
+                  ok: false,
+                  text: `Meta is currently sending all WhatsApp replies to ${res.metaConfiguredWebhookUrl} — NOT this server (${webhookCallbackUrl}). Change Callback URL in Meta Developers → WhatsApp → Configuration → Webhook to the URL below and click Verify and Save.`,
+                });
+              } else if (isCloudModeLive && matchedNow) {
                 setWebhookCheckFeedback({
                   ok: true,
                   text: `Webhook Configured Success! Meta verified ${res.webhookVerifiedUrl || webhookCallbackUrl}.`,
@@ -870,7 +897,11 @@ export function WhatsAppQrView({
                           Webhook Is Verified on Another URL — Not This Host
                         </p>
                         <p className="mt-0.5 text-[11px] text-amber-200/85 break-all">
-                          Meta verified <span className="font-mono text-white">{verifiedUrl}</span>, NOT{' '}
+                          Meta is currently pointing to{' '}
+                          <span className="font-mono text-white">
+                            {metaConfiguredWebhookUrl || verifiedUrl}
+                          </span>
+                          , NOT{' '}
                           <span className="font-mono text-emerald-300">{webhookCallbackUrl}</span>. Paste the full Callback URL below (ending with <span className="font-mono">/api/webhooks/whatsapp/cloud</span>) into Meta Developers → Verify and Save.
                         </p>
                       </div>
@@ -980,6 +1011,20 @@ export function WhatsAppQrView({
                               Not Subscribed in Meta
                             </span>
                           )}
+                        </div>
+                      )}
+
+                      {metaConfiguredWebhookUrl && (
+                        <div className="flex items-center justify-between gap-3 py-1.5">
+                          <span className="text-slate-300 shrink-0">5. Meta Active Callback URL</span>
+                          <span
+                            className={`font-mono font-semibold truncate ${
+                              isMetaPointingElsewhere ? 'text-rose-300' : 'text-emerald-400'
+                            }`}
+                            title={metaConfiguredWebhookUrl}
+                          >
+                            {metaConfiguredWebhookUrl}
+                          </span>
                         </div>
                       )}
                     </div>

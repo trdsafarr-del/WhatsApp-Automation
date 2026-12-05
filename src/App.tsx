@@ -1084,6 +1084,7 @@ export default function App() {
     webhookLastEventUrl: string | null;
     webhookLastEventType: string | null;
     metaAppSubscribed: boolean | null;
+    metaConfiguredWebhookUrl?: string | null;
     metaCheckNote?: string | null;
     error?: string;
   }> => {
@@ -1100,6 +1101,7 @@ export default function App() {
         webhookLastEventUrl?: string | null;
         webhookLastEventType?: string | null;
         metaAppSubscribed?: boolean | null;
+        metaConfiguredWebhookUrl?: string | null;
         metaCheckNote?: string | null;
         whatsapp?: WhatsAppState;
         settings?: AppSettings;
@@ -1116,6 +1118,7 @@ export default function App() {
           webhookLastEventUrl: null,
           webhookLastEventType: null,
           metaAppSubscribed: null,
+          metaConfiguredWebhookUrl: null,
           error: data.error || 'Could not check live webhook status.',
         };
       }
@@ -1128,6 +1131,7 @@ export default function App() {
         webhookLastEventType: data.webhookLastEventType || null,
         metaAppSubscribed:
           typeof data.metaAppSubscribed === 'boolean' ? data.metaAppSubscribed : null,
+        metaConfiguredWebhookUrl: data.metaConfiguredWebhookUrl || null,
         metaCheckNote: data.metaCheckNote || null,
       };
     } catch {
