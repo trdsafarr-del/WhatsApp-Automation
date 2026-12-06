@@ -545,10 +545,15 @@ export function getApprovedMetaTemplate(
   settings: AppSettings,
   key: WhatsAppTemplateKey
 ): { name: string; language: string } | null {
+  const def = META_TEMPLATE_BY_KEY[key];
   const statusRec = settings.whatsappCloudTemplateStatuses?.[key];
-  if (statusRec && statusRec.status === 'APPROVED') {
+  if (
+    statusRec &&
+    statusRec.status === 'APPROVED' &&
+    (!statusRec.metaName || statusRec.metaName === def.metaName)
+  ) {
     return {
-      name: statusRec.metaName || META_TEMPLATE_BY_KEY[key].metaName,
+      name: def.metaName,
       language: sanitizeMetaTemplateLanguage(
         statusRec.language || settings.whatsappCloudTemplateLanguage
       ),
@@ -1392,8 +1397,12 @@ export function registerWhatsAppCloudRoutes(
     }> = [];
 
     for (const key of keysToSubmit) {
-      // Skip already-approved templates during Submit All
-      if (submitAll && nextStatuses[key]?.status === 'APPROVED') {
+      // Skip already-approved templates matching the current catalog metaName during Submit All
+      if (
+        submitAll &&
+        nextStatuses[key]?.status === 'APPROVED' &&
+        nextStatuses[key]?.metaName === META_TEMPLATE_BY_KEY[key].metaName
+      ) {
         results.push({ key, ok: true, alreadyExisted: true, status: 'APPROVED' });
         continue;
       }

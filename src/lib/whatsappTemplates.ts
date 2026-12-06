@@ -28,14 +28,14 @@ export interface MetaTemplateDefinition {
 export const META_TEMPLATE_CATALOG: MetaTemplateDefinition[] = [
   {
     key: 'order_confirm_poll',
-    metaName: 'orderpulse_order_confirm_poll',
+    metaName: 'orderpulse_order_confirm_poll_v2',
     title: 'Order Confirmation Poll (New Customer)',
     stageBadge: 'Stage 1 · New Order Poll',
     description:
-      'Sent automatically when a new order arrives. Includes tap-to-reply Confirm Order & Cancel Order buttons that track and tag the exact order in Shopify.',
+      'Sent automatically when a new order arrives. Shows Order ID, Items, and Total with tap-to-reply Confirm Order & Cancel Order buttons.',
     category: 'UTILITY',
     bodyText:
-      'Hi {{1}}, thank you for placing order {{2}} worth {{3}} for {{4}} with {{5}}. Please tap an option below to confirm or cancel your order so we can process it right away.',
+      'Hi {{1}}, thank you for placing your order with {{5}}.\n\nOrder ID: {{2}}\nItems: {{4}}\nOrder Total: {{3}}\n\nPlease tap an option below to confirm or cancel your order so we can process it right away.',
     variableLabels: [
       'Customer Name',
       'Order Number',
@@ -59,102 +59,118 @@ export const META_TEMPLATE_CATALOG: MetaTemplateDefinition[] = [
   },
   {
     key: 'order_confirmed',
-    metaName: 'orderpulse_order_confirmed',
+    metaName: 'orderpulse_order_confirmed_v2',
     title: 'Order Confirmed Update',
     stageBadge: 'Stage 2 · Confirmed',
     description:
-      'Sent when a customer taps Confirm Order or when you mark an order confirmed from your dashboard.',
+      'Sent immediately when a customer taps Confirm Order or when an order is marked confirmed from dashboard or Shopify.',
     category: 'UTILITY',
     bodyText:
-      'Hi {{1}}, your order {{2}} worth {{3}} with {{4}} is confirmed. We are preparing your order for dispatch and will share tracking details soon.',
-    variableLabels: ['Customer Name', 'Order Number', 'Order Total', 'Shop Name'],
-    sampleValues: ['Rahul Sharma', '#1042', 'INR 799', 'Broomies Bakery'],
+      'Hi {{1}}, your order with {{4}} is confirmed.\n\nOrder ID: {{2}}\nItems: {{5}}\nOrder Total: {{3}}\n\nWe are preparing your order for dispatch and will share your live tracking link once shipped.',
+    variableLabels: [
+      'Customer Name',
+      'Order Number',
+      'Order Total',
+      'Shop Name',
+      'Items Summary',
+    ],
+    sampleValues: [
+      'Rahul Sharma',
+      '#1042',
+      'INR 799',
+      'Broomies Bakery',
+      '1x Chocolate Truffle Cake',
+    ],
     settingsToggleKey: 'autoSendOrderStatusNotifications',
     forNewCustomers: true,
   },
   {
     key: 'order_cancelled',
-    metaName: 'orderpulse_order_cancelled',
+    metaName: 'orderpulse_order_cancelled_v2',
     title: 'Order Cancelled Update',
     stageBadge: 'Stage 2 · Cancelled',
     description:
-      'Sent when a customer cancels via poll/reply or when an order is cancelled from the dashboard.',
+      'Sent immediately when a customer cancels via WhatsApp or when an order is cancelled from dashboard or Shopify Admin.',
     category: 'UTILITY',
     bodyText:
-      'Hi {{1}}, your order {{2}} with {{3}} has been cancelled as requested. Please reply to this message if you need any assistance or wish to reorder.',
-    variableLabels: ['Customer Name', 'Order Number', 'Shop Name'],
-    sampleValues: ['Rahul Sharma', '#1042', 'Broomies Bakery'],
+      'Hi {{1}}, your order with {{3}} has been cancelled.\n\nOrder ID: {{2}}\nItems: {{4}}\n\nPlease reply to this message if you need any assistance or wish to place a new order.',
+    variableLabels: ['Customer Name', 'Order Number', 'Shop Name', 'Items Summary'],
+    sampleValues: ['Rahul Sharma', '#1042', 'Broomies Bakery', '1x Chocolate Truffle Cake'],
     settingsToggleKey: 'autoSendOrderStatusNotifications',
     forNewCustomers: true,
   },
   {
     key: 'order_shipped',
-    metaName: 'orderpulse_order_shipped',
-    title: 'Order Shipped & Live Tracking',
+    metaName: 'orderpulse_order_shipped_v2',
+    title: 'Order Shipped & Live Tracking Link',
     stageBadge: 'Stage 3 · Dispatched',
     description:
-      'Sent automatically as soon as your order is fulfilled with an AWB / tracking number from Shopify or Delhivery.',
+      'Sent automatically as soon as your order is fulfilled with full courier details, AWB tracking ID, and clickable live tracking link.',
     category: 'UTILITY',
     bodyText:
-      'Hi {{1}}, your order {{2}} from {{3}} has been shipped via {{4}}. Tracking ID: {{5}}. You can track your shipment here: {{6}}. Thank you for shopping with us.',
+      'Hi {{1}}, your order from {{3}} has been shipped.\n\nOrder ID: {{2}}\nItems: {{7}}\nCourier: {{4}}\nTracking ID (AWB): {{5}}\nTrack Live: {{6}}\n\nTap the tracking link above anytime to check live shipment status.',
     variableLabels: [
       'Customer Name',
       'Order Number',
       'Shop Name',
       'Courier Partner',
       'AWB / Tracking ID',
-      'Tracking Link',
+      'Live Tracking Link',
+      'Items Summary',
     ],
     sampleValues: [
       'Rahul Sharma',
       '#1042',
       'Broomies Bakery',
       'Delhivery',
-      '1490876543210',
-      'https://www.delhivery.com/track/package/1490876543210',
+      '61926710003065',
+      'https://www.delhivery.com/track/package/61926710003065',
+      '1x Chocolate Cookies Tin (500g)',
     ],
     settingsToggleKey: 'autoSendTrackingMessage',
     forNewCustomers: true,
   },
   {
     key: 'out_for_delivery',
-    metaName: 'orderpulse_out_for_delivery',
-    title: 'Out for Delivery Alert',
+    metaName: 'orderpulse_out_for_delivery_v2',
+    title: 'Out for Delivery Alert + Tracking Link',
     stageBadge: 'Stage 4 · Out for Delivery',
     description:
-      'Sent automatically when Shopify / courier tracking updates to Out for Delivery so customers are ready to receive COD/prepaid parcels.',
+      'Sent automatically when Shopify or Delhivery scans Out for Delivery — includes courier name, AWB number, and live tracking link.',
     category: 'UTILITY',
     bodyText:
-      'Hi {{1}}, your order {{2}} from {{3}} is out for delivery today via {{4}} (Tracking ID: {{5}}). Please keep your phone available to receive your parcel.',
+      'Hi {{1}}, your order from {{3}} is Out for Delivery today.\n\nOrder ID: {{2}}\nCourier: {{4}}\nTracking ID (AWB): {{5}}\nTrack Live: {{6}}\n\nPlease keep your phone available to receive your parcel.',
     variableLabels: [
       'Customer Name',
       'Order Number',
       'Shop Name',
       'Courier Partner',
       'AWB / Tracking ID',
+      'Live Tracking Link',
     ],
     sampleValues: [
       'Rahul Sharma',
       '#1042',
       'Broomies Bakery',
       'Delhivery',
-      '1490876543210',
+      '61926710003065',
+      'https://www.delhivery.com/track/package/61926710003065',
     ],
     settingsToggleKey: 'autoSendOutForDeliveryMessage',
     forNewCustomers: true,
   },
   {
     key: 'order_delivered',
-    metaName: 'orderpulse_order_delivered',
+    metaName: 'orderpulse_order_delivered_v2',
     title: 'Order Delivered Confirmation',
     stageBadge: 'Stage 5 · Delivered',
     description:
-      'Sent automatically when your order status changes to Delivered in Shopify.',
+      'Sent automatically when your order is delivered via Shopify or Delhivery live tracking.',
     category: 'UTILITY',
     bodyText:
-      'Hi {{1}}, your order {{2}} from {{3}} has been delivered. Thank you for shopping with us! Reply to this message anytime if you need any help with your order.',
-    variableLabels: ['Customer Name', 'Order Number', 'Shop Name'],
-    sampleValues: ['Rahul Sharma', '#1042', 'Broomies Bakery'],
+      'Hi {{1}}, your order from {{3}} has been delivered.\n\nOrder ID: {{2}}\nItems: {{4}}\n\nThank you for shopping with us. Reply to this message anytime if you need any help with your order.',
+    variableLabels: ['Customer Name', 'Order Number', 'Shop Name', 'Items Summary'],
+    sampleValues: ['Rahul Sharma', '#1042', 'Broomies Bakery', '1x Chocolate Cookies Tin (500g)'],
     settingsToggleKey: 'autoSendDeliveredMessage',
     forNewCustomers: true,
   },
@@ -277,21 +293,39 @@ export function buildMetaTemplateSendParameters(
   );
   const itemsSummary = sanitizeMetaTemplateParam(order.lineItemsSummary, 'Your items', 160);
   const shopName = sanitizeMetaTemplateParam(settings.shopName, 'Our Store', 60);
-  const courier = sanitizeMetaTemplateParam(order.trackingCompany, 'Our Courier Partner', 50);
-  const trackingId = sanitizeMetaTemplateParam(order.trackingNumber, 'Updating shortly', 60);
+  const courier = sanitizeMetaTemplateParam(order.trackingCompany, 'Delhivery', 50);
+  const rawTrackingNum = String(order.trackingNumber || '').trim();
+  const rawTrackingUrl = String(order.trackingUrl || '').trim();
+  const courierLower = String(order.trackingCompany || '').toLowerCase();
+  const inferredTrackingUrl =
+    rawTrackingUrl ||
+    (rawTrackingNum
+      ? courierLower.includes('delhivery') || /^\d{10,16}$/.test(rawTrackingNum)
+        ? `https://www.delhivery.com/track/package/${encodeURIComponent(rawTrackingNum)}`
+        : `AWB ${rawTrackingNum}`
+      : '');
+  const trackingId = sanitizeMetaTemplateParam(rawTrackingNum, 'Updating shortly', 60);
   const trackingLink = sanitizeMetaTemplateParam(
-    order.trackingUrl || (order.trackingNumber ? `AWB ${order.trackingNumber}` : ''),
+    inferredTrackingUrl,
     'Shared in order email',
-    200
+    220
   );
 
   const valuesByKey: Record<WhatsAppTemplateKey, string[]> = {
     order_confirm_poll: [customerName, orderNumber, totalPrice, itemsSummary, shopName],
-    order_confirmed: [customerName, orderNumber, totalPrice, shopName],
-    order_cancelled: [customerName, orderNumber, shopName],
-    order_shipped: [customerName, orderNumber, shopName, courier, trackingId, trackingLink],
-    out_for_delivery: [customerName, orderNumber, shopName, courier, trackingId],
-    order_delivered: [customerName, orderNumber, shopName],
+    order_confirmed: [customerName, orderNumber, totalPrice, shopName, itemsSummary],
+    order_cancelled: [customerName, orderNumber, shopName, itemsSummary],
+    order_shipped: [
+      customerName,
+      orderNumber,
+      shopName,
+      courier,
+      trackingId,
+      trackingLink,
+      itemsSummary,
+    ],
+    out_for_delivery: [customerName, orderNumber, shopName, courier, trackingId, trackingLink],
+    order_delivered: [customerName, orderNumber, shopName, itemsSummary],
   };
 
   return valuesByKey[key].map((text) => ({ type: 'text', text }));

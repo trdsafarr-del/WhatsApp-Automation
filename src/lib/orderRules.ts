@@ -51,9 +51,9 @@ export const DEFAULT_SETTINGS: AppSettings = {
   cancelReplyMessage:
     'Your order {{order_number}} at {{shop_name}} has been cancelled as requested. Let us know if you need any help.',
   trackingMessageTemplate:
-    'Hi {{customer_name}}, your order {{order_number}} at {{shop_name}} has been shipped{{tracking_company_phrase}}! Track your order here: {{tracking_link}}',
+    'Hi {{customer_name}}, your order {{order_number}} from {{shop_name}} has been shipped{{tracking_company_phrase}}.\nTracking ID (AWB): {{tracking_number}}\nTrack Live: {{tracking_link}}',
   outForDeliveryMessageTemplate:
-    'Hi {{customer_name}}, your order {{order_number}} from {{shop_name}} is out for delivery today{{tracking_company_phrase}}! Tracking ID: {{tracking_number}}. Please keep your phone handy.',
+    'Hi {{customer_name}}, your order {{order_number}} from {{shop_name}} is Out for Delivery today{{tracking_company_phrase}}.\nTracking ID (AWB): {{tracking_number}}\nTrack Live: {{tracking_link}}\nPlease keep your phone available to receive your parcel.',
   deliveredMessageTemplate:
     'Hi {{customer_name}}, your order {{order_number}} from {{shop_name}} has been delivered! Thank you for shopping with us. Reply anytime if you need help.',
   syncStartDate: '2026-11-13',
