@@ -5,6 +5,7 @@ import {
   inferInitialPollStatus,
   mergeShopifyTags,
   shouldAutoDispatchPoll,
+  shouldAutoMarkDeliveredCodOrderAsPaid,
   shouldAutoSendCancelled,
   shouldAutoSendConfirmed,
   shouldAutoSendDelivered,
@@ -16,6 +17,7 @@ import type { AppSettings, OrderRecord } from '../src/lib/types.js';
 import {
   cancelShopifyOrder,
   hasLiveShopifyCredentials,
+  markShopifyOrderAsPaid,
   parseShopifyRawOrder,
   testShopifyConnection,
   updateShopifyOrderNote,
@@ -501,6 +503,22 @@ const handleShopifyOrderUpdatedWebhook = async (req: RawBodyRequest, res: Respon
     if (whatsappManager.isConnected() && shouldAutoSendDelivered(undefined, parsed, settings)) {
       await whatsappManager.dispatchDeliveredMessage(parsed);
     }
+    if (hasLiveShopifyCredentials(settings) && shouldAutoMarkDeliveredCodOrderAsPaid(parsed)) {
+      const paidRes = await markShopifyOrderAsPaid(settings, parsed.shopifyOrderId, {
+        amount: parsed.totalPrice,
+        currency: parsed.currency,
+      });
+      if (paidRes.paid) {
+        parsed.financialStatus = 'paid';
+        store.upsertOrder(parsed);
+        store.appendOrderEvent(parsed.id, {
+          actor: 'shopify',
+          message: paidRes.alreadyPaid
+            ? `Shopify COD order ${parsed.orderNumber} verified already Paid in Shopify`
+            : `Shopify COD order ${parsed.orderNumber} auto-marked as Paid (successfully delivered)`,
+        });
+      }
+    }
     await store.flushRemote();
     res.status(200).json({ ok: true, order: store.getOrderById(parsed.id) });
     return;
@@ -586,6 +604,23 @@ const handleShopifyOrderUpdatedWebhook = async (req: RawBodyRequest, res: Respon
     shouldAutoSendDelivered(prevLifecycleSnapshot, existing, settings)
   ) {
     await whatsappManager.dispatchDeliveredMessage(existing);
+  }
+
+  if (hasLiveShopifyCredentials(settings) && shouldAutoMarkDeliveredCodOrderAsPaid(existing)) {
+    const paidRes = await markShopifyOrderAsPaid(settings, existing.shopifyOrderId, {
+      amount: existing.totalPrice,
+      currency: existing.currency,
+    });
+    if (paidRes.paid) {
+      existing.financialStatus = 'paid';
+      store.upsertOrder(existing);
+      store.appendOrderEvent(existing.id, {
+        actor: 'shopify',
+        message: paidRes.alreadyPaid
+          ? `Shopify COD order ${existing.orderNumber} verified already Paid in Shopify`
+          : `Shopify COD order ${existing.orderNumber} auto-marked as Paid (successfully delivered)`,
+      });
+    }
   }
 
   await store.flushRemote();

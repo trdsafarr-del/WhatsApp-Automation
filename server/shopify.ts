@@ -685,6 +685,239 @@ export async function cancelShopifyOrder(
   }
 }
 
+export interface ShopifyMarkPaidResult {
+  paid: boolean;
+  alreadyPaid?: boolean;
+  error?: string;
+}
+
+/**
+ * Marks a delivered COD order as Paid in Shopify via Admin GraphQL `orderMarkAsPaid`
+ * with automatic fallback to REST `POST /orders/{id}/transactions.json` (capture/sale).
+ * Never mutates fulfillment or delivery statuses.
+ */
+export async function markShopifyOrderAsPaid(
+  settings: AppSettings,
+  shopifyOrderId: string,
+  options?: {
+    amount?: string;
+    currency?: string;
+  }
+): Promise<ShopifyMarkPaidResult> {
+  if (!hasLiveShopifyCredentials(settings)) {
+    return { paid: false, error: 'Shopify credentials are not configured.' };
+  }
+
+  const cleanId = String(shopifyOrderId || '').trim();
+  if (!cleanId) {
+    return { paid: false, error: 'Missing Shopify order ID.' };
+  }
+
+  const domain = normalizeShopifyDomain(settings.shopifyStoreDomain);
+  const auth = await resolveShopifyAccessToken(settings);
+  if (!auth.token) {
+    return { paid: false, error: auth.error };
+  }
+
+  const mutation = `
+    mutation OrderPulseMarkAsPaid($input: OrderMarkAsPaidInput!) {
+      orderMarkAsPaid(input: $input) {
+        order {
+          id
+          displayFinancialStatus
+        }
+        userErrors {
+          field
+          message
+        }
+      }
+    }
+  `;
+
+  let shouldTryRestFallback = false;
+  let gqlError: string | undefined;
+
+  try {
+    const res = await fetch(`https://${domain}/admin/api/${SHOPIFY_API_VERSION}/graphql.json`, {
+      method: 'POST',
+      headers: {
+        'X-Shopify-Access-Token': auth.token,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        query: mutation,
+        variables: {
+          input: {
+            id: `gid://shopify/Order/${cleanId}`,
+          },
+        },
+      }),
+    });
+
+    if (res.ok) {
+      const json = (await res.json()) as {
+        data?: {
+          orderMarkAsPaid?: {
+            order?: { id?: string; displayFinancialStatus?: string } | null;
+            userErrors?: Array<{ field?: string[]; message?: string }>;
+          };
+        };
+        errors?: Array<{ message?: string }>;
+      };
+
+      if (Array.isArray(json.errors) && json.errors.length > 0) {
+        const msg = json.errors.map((e) => e.message).filter(Boolean).join('; ');
+        gqlError = msg || 'Shopify GraphQL orderMarkAsPaid error';
+        shouldTryRestFallback = true;
+      } else {
+        const result = json.data?.orderMarkAsPaid;
+        const userErrors = result?.userErrors || [];
+        const finStatus = (result?.order?.displayFinancialStatus || '').toUpperCase();
+
+        if (userErrors.length === 0 && (finStatus === 'PAID' || result?.order?.id)) {
+          return { paid: true };
+        }
+
+        const combined = userErrors
+          .map((e) => e.message)
+          .filter(Boolean)
+          .join('; ');
+        const lower = combined.toLowerCase();
+
+        if (
+          finStatus === 'PAID' ||
+          lower.includes('already paid') ||
+          lower.includes('already been paid') ||
+          lower.includes('balance is 0') ||
+          lower.includes('no outstanding balance')
+        ) {
+          return { paid: true, alreadyPaid: true };
+        }
+
+        gqlError = combined || 'Shopify rejected orderMarkAsPaid.';
+        // Only fall back to REST if the order was not rejected as cancelled/closed/refunded
+        if (
+          !lower.includes('cancel') &&
+          !lower.includes('refund') &&
+          !lower.includes('void')
+        ) {
+          shouldTryRestFallback = true;
+        }
+      }
+    } else {
+      const text = await res.text();
+      gqlError = `Shopify GraphQL ${res.status}: ${text.slice(0, 180)}`;
+      shouldTryRestFallback = true;
+    }
+  } catch (err) {
+    gqlError = err instanceof Error ? err.message : 'Network error marking order as paid via GraphQL';
+    shouldTryRestFallback = true;
+  }
+
+  if (!shouldTryRestFallback) {
+    return { paid: false, error: gqlError };
+  }
+
+  // Fallback: REST POST /orders/{id}/transactions.json
+  try {
+    let parentId: number | undefined;
+    let detectedKind: 'capture' | 'sale' = 'sale';
+    let detectedAmount = options?.amount;
+    let detectedCurrency = options?.currency || 'INR';
+
+    const txListRes = await fetch(
+      `https://${domain}/admin/api/${SHOPIFY_API_VERSION}/orders/${cleanId}/transactions.json`,
+      {
+        headers: {
+          'X-Shopify-Access-Token': auth.token,
+          'Content-Type': 'application/json',
+        },
+      }
+    );
+
+    if (txListRes.ok) {
+      const txListData = (await txListRes.json()) as {
+        transactions?: Array<{
+          id?: number;
+          kind?: string;
+          status?: string;
+          amount?: string;
+          currency?: string;
+        }>;
+      };
+      const txs = Array.isArray(txListData.transactions) ? txListData.transactions : [];
+      const alreadySuccessful = txs.some(
+        (t) =>
+          (t.kind === 'capture' || t.kind === 'sale') &&
+          (t.status || '').toLowerCase() === 'success'
+      );
+      if (alreadySuccessful) {
+        return { paid: true, alreadyPaid: true };
+      }
+      const pendingParent = txs.find(
+        (t) =>
+          (t.kind === 'authorization' || t.kind === 'sale') &&
+          ((t.status || '').toLowerCase() === 'pending' ||
+            (t.status || '').toLowerCase() === 'success')
+      );
+      if (pendingParent?.id) {
+        parentId = pendingParent.id;
+        detectedKind = 'capture';
+        if (!detectedAmount && pendingParent.amount) detectedAmount = pendingParent.amount;
+        if (pendingParent.currency) detectedCurrency = pendingParent.currency;
+      }
+    }
+
+    const txPayload: Record<string, unknown> = {
+      kind: detectedKind,
+      status: 'success',
+      currency: detectedCurrency,
+    };
+    if (parentId) txPayload.parent_id = parentId;
+    if (detectedAmount) txPayload.amount = detectedAmount;
+
+    const restRes = await fetch(
+      `https://${domain}/admin/api/${SHOPIFY_API_VERSION}/orders/${cleanId}/transactions.json`,
+      {
+        method: 'POST',
+        headers: {
+          'X-Shopify-Access-Token': auth.token,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ transaction: txPayload }),
+      }
+    );
+
+    if (restRes.ok) {
+      return { paid: true };
+    }
+
+    const restText = await restRes.text();
+    const restLower = restText.toLowerCase();
+    if (
+      restLower.includes('already paid') ||
+      restLower.includes('cannot capture') ||
+      restLower.includes('no capturable transaction')
+    ) {
+      return { paid: false, error: gqlError || `Shopify transaction API ${restRes.status}: ${restText.slice(0, 160)}` };
+    }
+
+    return {
+      paid: false,
+      error: gqlError
+        ? `${gqlError} (REST fallback ${restRes.status}: ${restText.slice(0, 140)})`
+        : `Shopify transaction API ${restRes.status}: ${restText.slice(0, 180)}`,
+    };
+  } catch (err) {
+    return {
+      paid: false,
+      error:
+        gqlError ||
+        (err instanceof Error ? err.message : 'Network error marking Shopify order as paid'),
+    };
+  }
+}
+
 export async function updateShopifyOrderTags(
   settings: AppSettings,
   shopifyOrderId: string,

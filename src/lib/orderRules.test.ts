@@ -63,6 +63,7 @@ import {
   shiftMonthKey,
   shouldAutoCancelOpenShopifyOrder,
   shouldAutoDispatchPoll,
+  shouldAutoMarkDeliveredCodOrderAsPaid,
   shouldAutoSendTracking,
   shouldBackupWhatsAppAuth,
   shouldFetchFullRemoteDb,
@@ -2339,5 +2340,122 @@ test('isOrderPendingConfirmation excludes delivered, dispatched, in-transit, RTO
   assert.equal(dailySummary.totals.notConfirmedOnWhatsApp, 1);
   assert.equal(dailySummary.totals.deliveredCount, 2);
 });
+
+test('shouldAutoMarkDeliveredCodOrderAsPaid strictly allows ONLY successfully delivered unpaid COD orders and never RTO/cancelled/in-transit/prepaid', () => {
+  const deliveredCodOrder: OrderRecord = {
+    id: 'ord-1468',
+    shopifyOrderId: '19045346443360',
+    orderNumber: '#1468',
+    customerName: 'Dr Naim Dabawala',
+    customerPhone: '+919820000001',
+    customerEmail: '',
+    totalPrice: '975.00',
+    currency: 'INR',
+    lineItemsSummary: '1x Almond Cookies',
+    financialStatus: 'pending',
+    fulfillmentStatus: 'fulfilled',
+    shipmentStatus: 'delivered',
+    shopifyCancelledAt: null,
+    paymentMethod: 'COD',
+    shopifyTags: 'cod, confirm, LOW RTO Risk, Magic',
+    pollStatus: 'confirmed',
+    whatsappMessageId: null,
+    pollQuestion: '',
+    pollSentAt: null,
+    respondedAt: null,
+    responseChannel: null,
+    shopifySynced: true,
+    createdAt: '2026-12-03T13:13:00.000Z',
+    events: [],
+  };
+
+  assert.equal(shouldAutoMarkDeliveredCodOrderAsPaid(deliveredCodOrder), true);
+
+  // Already paid -> false
+  assert.equal(
+    shouldAutoMarkDeliveredCodOrderAsPaid({ ...deliveredCodOrder, financialStatus: 'paid' }),
+    false
+  );
+  // Refunded / voided -> false
+  assert.equal(
+    shouldAutoMarkDeliveredCodOrderAsPaid({ ...deliveredCodOrder, financialStatus: 'refunded' }),
+    false
+  );
+  // Prepaid / non-COD -> false
+  assert.equal(
+    shouldAutoMarkDeliveredCodOrderAsPaid({
+      ...deliveredCodOrder,
+      paymentMethod: 'Prepaid',
+      shopifyTags: 'confirm, Magic',
+    }),
+    false
+  );
+  // In transit / out for delivery / attempted delivery / unfulfilled -> false
+  assert.equal(
+    shouldAutoMarkDeliveredCodOrderAsPaid({ ...deliveredCodOrder, shipmentStatus: 'in_transit' }),
+    false
+  );
+  assert.equal(
+    shouldAutoMarkDeliveredCodOrderAsPaid({
+      ...deliveredCodOrder,
+      shipmentStatus: 'out_for_delivery',
+    }),
+    false
+  );
+  assert.equal(
+    shouldAutoMarkDeliveredCodOrderAsPaid({
+      ...deliveredCodOrder,
+      shipmentStatus: 'attempted_delivery',
+    }),
+    false
+  );
+  assert.equal(
+    shouldAutoMarkDeliveredCodOrderAsPaid({ ...deliveredCodOrder, fulfillmentStatus: 'partial' }),
+    false
+  );
+  // RTO / Returned / Failure -> false
+  assert.equal(
+    shouldAutoMarkDeliveredCodOrderAsPaid({
+      ...deliveredCodOrder,
+      shipmentStatus: 'rto_delivered',
+    }),
+    false
+  );
+  assert.equal(
+    shouldAutoMarkDeliveredCodOrderAsPaid({
+      ...deliveredCodOrder,
+      shopifyTags: 'cod, confirm, RTO Delivered',
+    }),
+    false
+  );
+  assert.equal(
+    shouldAutoMarkDeliveredCodOrderAsPaid({
+      ...deliveredCodOrder,
+      lastCourierScanRemark: 'Return to Origin - customer refused',
+    }),
+    false
+  );
+  // Cancelled -> false
+  assert.equal(
+    shouldAutoMarkDeliveredCodOrderAsPaid({
+      ...deliveredCodOrder,
+      shopifyCancelledAt: '2026-12-04T00:00:00.000Z',
+    }),
+    false
+  );
+  assert.equal(
+    shouldAutoMarkDeliveredCodOrderAsPaid({
+      ...deliveredCodOrder,
+      pollStatus: 'cancelled_by_user',
+    }),
+    false
+  );
+
+  // mergeProgressedOrderRecords must preserve paid over stale pending
+  const paidVersion: OrderRecord = { ...deliveredCodOrder, financialStatus: 'paid' };
+  const merged = mergeProgressedOrderRecords(deliveredCodOrder, paidVersion);
+  assert.equal(merged.financialStatus, 'paid');
+});
+
 
 

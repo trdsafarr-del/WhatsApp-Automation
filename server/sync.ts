@@ -4,6 +4,7 @@ import {
   isOrderOnOrAfterStartDate,
   shouldAutoCancelOpenShopifyOrder,
   shouldAutoDispatchPoll,
+  shouldAutoMarkDeliveredCodOrderAsPaid,
   shouldAutoSendCancelled,
   shouldAutoSendConfirmed,
   shouldAutoSendDelivered,
@@ -17,6 +18,7 @@ import {
   cancelShopifyOrder,
   fetchShopifyOrders,
   hasLiveShopifyCredentials,
+  markShopifyOrderAsPaid,
   parseShopifyRawOrder,
 } from './shopify.js';
 import { store } from './store.js';
@@ -28,6 +30,7 @@ let syncInFlight: Promise<{
   dispatchedCount: number;
   trackingSentCount: number;
   cancelledInShopifyCount: number;
+  markedPaidCount?: number;
   error?: string;
 }> | null = null;
 let lastAutoSyncAtMs = 0;
@@ -48,6 +51,7 @@ export async function syncShopifyOrdersNow(
   dispatchedCount: number;
   trackingSentCount: number;
   cancelledInShopifyCount: number;
+  markedPaidCount?: number;
   error?: string;
 }> {
   if (syncInFlight) {
@@ -62,6 +66,7 @@ export async function syncShopifyOrdersNow(
       dispatchedCount: 0,
       trackingSentCount: 0,
       cancelledInShopifyCount: 0,
+      markedPaidCount: 0,
     };
   }
 
@@ -76,6 +81,7 @@ export async function syncShopifyOrdersNow(
           dispatchedCount: 0,
           trackingSentCount: 0,
           cancelledInShopifyCount: 0,
+          markedPaidCount: 0,
           error: 'Configure your .myshopify.com domain and credentials first.',
         };
       }
@@ -92,6 +98,7 @@ export async function syncShopifyOrdersNow(
           dispatchedCount: 0,
           trackingSentCount: 0,
           cancelledInShopifyCount: 0,
+          markedPaidCount: 0,
           error: fetched.error,
         };
       }
@@ -100,6 +107,7 @@ export async function syncShopifyOrdersNow(
       let dispatchedCount = 0;
       let trackingSentCount = 0;
       let cancelledInShopifyCount = 0;
+      let markedPaidCount = 0;
 
       for (const raw of fetched.orders) {
         const orderCreatedAt = raw.created_at || new Date().toISOString();
@@ -353,6 +361,30 @@ export async function syncShopifyOrdersNow(
             });
           }
         }
+
+        // Auto-mark ONLY successfully delivered, non-RTO, non-cancelled COD orders as Paid in Shopify
+        if (activeOrder && shouldAutoMarkDeliveredCodOrderAsPaid(activeOrder)) {
+          const paidRes = await markShopifyOrderAsPaid(settings, activeOrder.shopifyOrderId, {
+            amount: activeOrder.totalPrice,
+            currency: activeOrder.currency,
+          });
+          if (paidRes.paid) {
+            activeOrder.financialStatus = 'paid';
+            store.upsertOrder(activeOrder);
+            store.appendOrderEvent(activeOrder.id, {
+              actor: 'shopify',
+              message: paidRes.alreadyPaid
+                ? `Shopify COD order ${activeOrder.orderNumber} verified already Paid in Shopify`
+                : `Shopify COD order ${activeOrder.orderNumber} auto-marked as Paid (successfully delivered)`,
+            });
+            markedPaidCount += 1;
+          } else if (paidRes.error) {
+            store.appendOrderEvent(activeOrder.id, {
+              actor: 'shopify',
+              message: `Shopify auto-mark Paid failed for ${activeOrder.orderNumber}: ${paidRes.error}`,
+            });
+          }
+        }
       }
 
       if (whatsappManager.isConnected()) {
@@ -389,6 +421,7 @@ export async function syncShopifyOrdersNow(
         dispatchedCount,
         trackingSentCount,
         cancelledInShopifyCount,
+        markedPaidCount,
       };
     } finally {
       syncInFlight = null;

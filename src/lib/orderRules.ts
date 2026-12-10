@@ -2034,8 +2034,25 @@ export function mergeProgressedOrderRecords(
     resolvedDeliveredAt = winner.deliveredAt || loser.deliveredAt || null;
   }
 
+  const FINANCIAL_PROGRESS_RANK: Record<string, number> = {
+    pending: 1,
+    authorized: 2,
+    partially_paid: 3,
+    paid: 4,
+    partially_refunded: 5,
+    refunded: 6,
+    voided: 6,
+  };
+  const winFin = (winner.financialStatus || '').trim().toLowerCase();
+  const loseFin = (loser.financialStatus || '').trim().toLowerCase();
+  const resolvedFinancialStatus =
+    (FINANCIAL_PROGRESS_RANK[loseFin] ?? 0) > (FINANCIAL_PROGRESS_RANK[winFin] ?? 0)
+      ? loser.financialStatus
+      : winner.financialStatus || loser.financialStatus || 'pending';
+
   return {
     ...winner,
+    financialStatus: resolvedFinancialStatus,
     orderNote: preferLoserNote
       ? loser.orderNote || ''
       : winner.orderNote ?? loser.orderNote ?? '',
@@ -3766,6 +3783,79 @@ export function shouldAutoCancelOpenShopifyOrder(
     .filter(Boolean);
 
   return tags.includes(cancelTag);
+}
+
+/**
+ * Strictly checks whether a COD order has been successfully delivered to the customer
+ * and is still unpaid in Shopify, so OrderPulse can automatically mark it as Paid in Shopify.
+ *
+ * Safety invariants:
+ * - ONLY true COD orders (never Prepaid / already Paid / Refunded / Voided).
+ * - ONLY fully fulfilled orders with authoritative Shopify `shipmentStatus === 'delivered'`.
+ * - NEVER RTO, returned, failed, attempted-delivery, in-transit, out-for-delivery, or cancelled orders.
+ */
+export function shouldAutoMarkDeliveredCodOrderAsPaid(
+  order: Pick<
+    OrderRecord,
+    | 'shopifyOrderId'
+    | 'paymentMethod'
+    | 'financialStatus'
+    | 'fulfillmentStatus'
+    | 'shipmentStatus'
+    | 'shopifyTags'
+    | 'shopifyCancelledAt'
+    | 'pollStatus'
+  > & {
+    orderNote?: string | null;
+    lastCourierScanRemark?: string | null;
+  }
+): boolean {
+  const cleanId = String(order.shopifyOrderId || '').trim();
+  if (!cleanId) return false;
+
+  // Must be currently unpaid in Shopify
+  const fin = (order.financialStatus || '').trim().toLowerCase();
+  if (fin !== 'pending' && fin !== 'authorized' && fin !== 'partially_paid') {
+    return false;
+  }
+
+  // Must be a COD order (gateway/paymentMethod or standalone 'cod' tag)
+  const pm = (order.paymentMethod || '').trim().toLowerCase();
+  const tags = parseNormalizedTags(order.shopifyTags);
+  const isCod =
+    pm.includes('cod') ||
+    pm.includes('cash') ||
+    tags.some((t) => t === 'cod' || t === 'cash on delivery');
+  if (!isCod) return false;
+
+  // Never mark cancelled orders as paid
+  if (order.shopifyCancelledAt || order.pollStatus === 'cancelled_by_user') {
+    return false;
+  }
+
+  // Never mark RTO, returned, failed, or undelivered orders as paid
+  if (isOrderRtoReturn(order)) {
+    return false;
+  }
+
+  const remarkLower = `${order.lastCourierScanRemark || ''} ${order.orderNote || ''}`.toLowerCase();
+  if (
+    remarkLower.includes('undelivered') ||
+    remarkLower.includes('not delivered') ||
+    remarkLower.includes('refused') ||
+    remarkLower.includes('return to origin')
+  ) {
+    return false;
+  }
+
+  // Must be fully fulfilled AND authoritatively delivered in Shopify
+  const fulfillment = (order.fulfillmentStatus || '').trim().toLowerCase();
+  const ship = (order.shipmentStatus || '').trim().toLowerCase();
+  if (fulfillment !== 'fulfilled' || ship !== 'delivered') {
+    return false;
+  }
+
+  return isOrderDelivered(order);
 }
 
 export type WhatsAppDisconnectAction =
