@@ -37,7 +37,8 @@ import {
   isOrderDelivered,
   isOrderInTransit,
   isOrderNotConfirmedOnWhatsApp,
-  isOrderRtoReturn,
+  isOrderReturnedCourier,
+  isOrderRtoInTransit,
   normalizeMetaAdsRateHistory,
   shiftMonthKey,
   type CostAssumptions,
@@ -88,7 +89,8 @@ type ReportCategoryFilter =
   | 'tracking_added'
   | 'in_transit'
   | 'delivered'
-  | 'rto_return';
+  | 'rto_return'
+  | 'returned_courier';
 
 function shiftIstDateKey(baseDateKey: string, deltaDays: number): string {
   const ms = Date.parse(`${baseDateKey}T12:00:00+05:30`);
@@ -328,6 +330,15 @@ export function ReportsView({
     [dateFilteredOrders]
   );
 
+  const rtoInTransitCount = useMemo(
+    () => dateFilteredOrders.filter((o) => isOrderRtoInTransit(o)).length,
+    [dateFilteredOrders]
+  );
+  const returnedCourierCount = useMemo(
+    () => dateFilteredOrders.filter((o) => isOrderReturnedCourier(o)).length,
+    [dateFilteredOrders]
+  );
+
   const categoryFilteredOrders = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return dateFilteredOrders.filter((order) => {
@@ -340,7 +351,7 @@ export function ReportsView({
           case 'confirmed':
             return order.pollStatus === 'confirmed';
           case 'cancelled':
-            return order.pollStatus === 'cancelled_by_user';
+            return order.pollStatus === 'cancelled_by_user' || Boolean(order.shopifyCancelledAt);
           case 'tracking_added':
             return hasOrderTrackingAdded(order);
           case 'in_transit':
@@ -348,7 +359,9 @@ export function ReportsView({
           case 'delivered':
             return isOrderDelivered(order);
           case 'rto_return':
-            return isOrderRtoReturn(order);
+            return isOrderRtoInTransit(order);
+          case 'returned_courier':
+            return isOrderReturnedCourier(order);
           default:
             return true;
         }
@@ -1469,7 +1482,8 @@ export function ReportsView({
                 { id: 'tracking_added', label: `Tracking Added (${totals.trackingAddedTotal})` },
                 { id: 'in_transit', label: `In Transit (${totals.inTransitCount})` },
                 { id: 'delivered', label: `Delivered (${totals.deliveredCount})` },
-                { id: 'rto_return', label: `RTO Return (${totals.rtoReturnCount})` },
+                { id: 'rto_return', label: `RTO Return (${rtoInTransitCount})` },
+                { id: 'returned_courier', label: `Returned Courier (${returnedCourierCount})` },
               ] as const
             ).map((tab) => (
               <button
@@ -1486,13 +1500,15 @@ export function ReportsView({
                         ? 'bg-emerald-500/20 text-emerald-200 ring-1 ring-inset ring-emerald-400/40'
                         : tab.id === 'cancelled' || tab.id === 'rto_return'
                           ? 'bg-rose-500/20 text-rose-200 ring-1 ring-inset ring-rose-400/40'
-                          : tab.id === 'tracking_added'
-                            ? 'bg-cyan-500/20 text-cyan-200 ring-1 ring-inset ring-cyan-400/40'
-                            : tab.id === 'in_transit'
-                              ? 'bg-indigo-500/20 text-indigo-200 ring-1 ring-inset ring-indigo-400/40'
-                              : tab.id === 'delivered'
-                                ? 'bg-teal-500/20 text-teal-200 ring-1 ring-inset ring-teal-400/40'
-                                : 'bg-slate-800 text-white shadow-xs'
+                          : tab.id === 'returned_courier'
+                            ? 'bg-orange-500/20 text-orange-200 ring-1 ring-inset ring-orange-400/40'
+                            : tab.id === 'tracking_added'
+                              ? 'bg-cyan-500/20 text-cyan-200 ring-1 ring-inset ring-cyan-400/40'
+                              : tab.id === 'in_transit'
+                                ? 'bg-indigo-500/20 text-indigo-200 ring-1 ring-inset ring-indigo-400/40'
+                                : tab.id === 'delivered'
+                                  ? 'bg-teal-500/20 text-teal-200 ring-1 ring-inset ring-teal-400/40'
+                                  : 'bg-slate-800 text-white shadow-xs'
                     : 'text-slate-400 hover:text-slate-100'
                 }`}
               >
@@ -1625,6 +1641,8 @@ export function ReportsView({
                       <span className="inline-flex items-center gap-1 font-mono text-[11px] text-slate-300">
                         {dispatchInfo.code === 'rto_return' ? (
                           <RotateCcw className="h-3 w-3 text-rose-400" aria-hidden="true" />
+                        ) : dispatchInfo.code === 'returned_courier' ? (
+                          <RotateCcw className="h-3 w-3 text-orange-400" aria-hidden="true" />
                         ) : dispatchInfo.code === 'tracking_added' ? (
                           <Tag className="h-3 w-3 text-cyan-400" aria-hidden="true" />
                         ) : (
@@ -1717,9 +1735,11 @@ export function ReportsView({
                                       ? 'text-teal-300'
                                       : dispatchInfo.code === 'rto_return'
                                         ? 'text-rose-300'
-                                        : dispatchInfo.code === 'ready'
-                                          ? 'text-emerald-300'
-                                          : 'text-slate-400'
+                                        : dispatchInfo.code === 'returned_courier'
+                                          ? 'text-orange-300'
+                                          : dispatchInfo.code === 'ready'
+                                            ? 'text-emerald-300'
+                                            : 'text-slate-400'
                               }`}
                             >
                               {dispatchInfo.label}

@@ -121,6 +121,9 @@ export function exportOrdersToPdf(
         } else if (rowMeta.dispatchCode === 'tracking_added' || rowMeta.dispatchCode === 'dispatched') {
           hookData.cell.styles.fillColor = [207, 250, 254];
           hookData.cell.styles.textColor = [14, 116, 144];
+        } else if (rowMeta.dispatchCode === 'returned_courier') {
+          hookData.cell.styles.fillColor = [255, 237, 213];
+          hookData.cell.styles.textColor = [154, 52, 18];
         } else if (rowMeta.dispatchCode === 'rto_return' || rowMeta.dispatchCode === 'cancelled') {
           hookData.cell.styles.fillColor = [254, 226, 226];
           hookData.cell.styles.textColor = [153, 27, 27];

@@ -421,6 +421,9 @@ export function exportDailyReportToPdf(
         } else if (meta.dispatchCode === 'delivered') {
           hookData.cell.styles.fillColor = [204, 251, 241];
           hookData.cell.styles.textColor = [17, 94, 89];
+        } else if (meta.dispatchCode === 'returned_courier') {
+          hookData.cell.styles.fillColor = [255, 237, 213];
+          hookData.cell.styles.textColor = [154, 52, 18];
         } else if (meta.dispatchCode === 'rto_return') {
           hookData.cell.styles.fillColor = [254, 226, 226];
           hookData.cell.styles.textColor = [153, 27, 27];

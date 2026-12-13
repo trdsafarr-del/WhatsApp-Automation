@@ -29,11 +29,19 @@ import {
   isOrderInTransit,
   isOrderPendingConfirmation,
   isOrderReadyToDispatch,
-  isOrderRtoReturn,
+  isOrderReturnedCourier,
+  isOrderRtoInTransit,
   isOrderTrackingAdded,
 } from '../lib/orderRules';
 import { exportOrdersToPdf } from '../lib/exportOrdersPdf';
-import type { AppSettings, OrderMetrics, OrderRecord, PollStatus } from '../lib/types';
+import type {
+  AppSettings,
+  OrderMetrics,
+  OrderRecord,
+  PollStatus,
+  WhatsAppMessageLog,
+  WhatsAppMessageStage,
+} from '../lib/types';
 import { WhatsAppChatCard } from './WhatsAppChatCard';
 
 export interface RemarkSaveResult {
@@ -44,6 +52,7 @@ export interface RemarkSaveResult {
 
 interface OrdersViewProps {
   orders: OrderRecord[];
+  messageLogs?: WhatsAppMessageLog[];
   metrics: OrderMetrics;
   settings: AppSettings;
   selectedOrderId: string | null;
@@ -59,6 +68,7 @@ interface OrdersViewProps {
   ) => Promise<{ ok: boolean; alreadyCancelled?: boolean; error?: string }>;
   onSyncShopify: () => Promise<void>;
   onOpenSettings: () => void;
+  onOpenMessageLogs?: () => void;
   busyOrderId: string | null;
   isSyncing: boolean;
   syncMessage: string | null;
@@ -72,6 +82,7 @@ type FilterTab =
   | 'in_transit'
   | 'delivered'
   | 'rto_return'
+  | 'returned_courier'
   | 'high_rto'
   | 'pending'
   | 'confirmed'
@@ -170,6 +181,13 @@ function DispatchStatusDisplay({ order }: { order: OrderRecord }) {
           {info.label}
         </span>
       );
+    case 'returned_courier':
+      return (
+        <span className="inline-flex items-center gap-1.5 rounded-md border border-orange-500/45 bg-orange-500/15 px-2 py-0.5 text-xs font-semibold text-orange-300 whitespace-nowrap">
+          <RotateCcw className="h-3.5 w-3.5 shrink-0 text-orange-400" aria-hidden="true" />
+          {info.label}
+        </span>
+      );
     case 'cancelled':
       return (
         <span className="inline-flex items-center gap-1.5 text-xs font-medium text-rose-400 whitespace-nowrap">
@@ -189,6 +207,7 @@ function DispatchStatusDisplay({ order }: { order: OrderRecord }) {
 
 export function OrdersView({
   orders,
+  messageLogs = [],
   metrics,
   settings,
   selectedOrderId,
@@ -200,6 +219,7 @@ export function OrdersView({
   onCancelInShopify,
   onSyncShopify,
   onOpenSettings,
+  onOpenMessageLogs,
   busyOrderId,
   isSyncing,
   syncMessage,
@@ -253,7 +273,12 @@ export function OrdersView({
   );
 
   const rtoReturnCount = useMemo(
-    () => orders.filter((o) => isOrderRtoReturn(o)).length,
+    () => orders.filter((o) => isOrderRtoInTransit(o)).length,
+    [orders]
+  );
+
+  const returnedCourierCount = useMemo(
+    () => orders.filter((o) => isOrderReturnedCourier(o)).length,
     [orders]
   );
 
@@ -285,7 +310,10 @@ export function OrdersView({
       if (filter === 'delivered' && !isOrderDelivered(order)) {
         return false;
       }
-      if (filter === 'rto_return' && !isOrderRtoReturn(order)) {
+      if (filter === 'rto_return' && !isOrderRtoInTransit(order)) {
+        return false;
+      }
+      if (filter === 'returned_courier' && !isOrderReturnedCourier(order)) {
         return false;
       }
       if (filter === 'high_rto' && !hasHighRtoTag(order.shopifyTags)) {
@@ -297,7 +325,10 @@ export function OrdersView({
       if (filter === 'confirmed' && order.pollStatus !== 'confirmed') {
         return false;
       }
-      if (filter === 'cancelled' && order.pollStatus !== 'cancelled_by_user') {
+      if (
+        filter === 'cancelled' &&
+        !(order.pollStatus === 'cancelled_by_user' || Boolean(order.shopifyCancelledAt))
+      ) {
         return false;
       }
       if (!q) return true;
@@ -326,6 +357,8 @@ export function OrdersView({
         return `Delivered (${deliveredCount})`;
       case 'rto_return':
         return `RTO Return (${rtoReturnCount})`;
+      case 'returned_courier':
+        return `Returned Courier (${returnedCourierCount})`;
       case 'high_rto':
         return `High RTO Risk (${highRtoCount})`;
       case 'pending':
@@ -345,6 +378,7 @@ export function OrdersView({
     inTransitCount,
     deliveredCount,
     rtoReturnCount,
+    returnedCourierCount,
     highRtoCount,
     pendingCount,
   ]);
@@ -605,6 +639,99 @@ export function OrdersView({
                 </div>
               </div>
             )}
+            {(() => {
+              const orderLogs = messageLogs.filter(
+                (log) =>
+                  log.orderId === order.id ||
+                  (order.shopifyOrderId && log.shopifyOrderId === order.shopifyOrderId)
+              );
+              const stages: Array<{
+                stage: WhatsAppMessageStage;
+                label: string;
+                fallbackTs?: string | null;
+              }> = [
+                { stage: 'order_confirm_poll', label: 'Poll', fallbackTs: order.pollSentAt },
+                { stage: 'order_confirmed', label: 'Confirmed', fallbackTs: order.confirmNoticeSentAt },
+                { stage: 'order_cancelled', label: 'Cancelled', fallbackTs: order.cancelNoticeSentAt },
+                { stage: 'order_shipped', label: 'Shipped', fallbackTs: order.trackingSentAt },
+                { stage: 'out_for_delivery', label: 'OFD', fallbackTs: order.outForDeliverySentAt },
+                { stage: 'order_delivered', label: 'Delivered', fallbackTs: order.deliveredNoticeSentAt },
+              ];
+              const sentItems = stages
+                .map((item) => {
+                  const matching = orderLogs.find(
+                    (l) => l.stage === item.stage && l.status !== 'failed'
+                  );
+                  const failed = !matching
+                    ? orderLogs.find((l) => l.stage === item.stage && l.status === 'failed')
+                    : undefined;
+                  if (!matching && !failed && !item.fallbackTs) return null;
+                  return {
+                    ...item,
+                    status: matching?.status || (failed ? 'failed' : 'sent'),
+                    sentAt: matching?.sentAt || failed?.sentAt || item.fallbackTs || null,
+                    error: failed?.error || null,
+                  };
+                })
+                .filter((x): x is NonNullable<typeof x> => Boolean(x));
+
+              return (
+                <div className="rounded-lg border border-slate-800/90 bg-slate-950/60 p-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-semibold text-slate-300">
+                      WhatsApp Messages Sent ({sentItems.filter((i) => i.status !== 'failed').length})
+                    </span>
+                    {onOpenMessageLogs && (
+                      <button
+                        type="button"
+                        onClick={onOpenMessageLogs}
+                        className="text-[11px] font-medium text-emerald-400 hover:text-emerald-300 hover:underline"
+                      >
+                        Full Logs
+                      </button>
+                    )}
+                  </div>
+                  {sentItems.length === 0 ? (
+                    <p className="mt-1 text-[11px] text-slate-500">
+                      No WhatsApp message logged for this order yet.
+                    </p>
+                  ) : (
+                    <div className="mt-2 flex flex-wrap gap-1.5">
+                      {sentItems.map((item) => (
+                        <span
+                          key={item.stage}
+                          title={
+                            item.error
+                              ? `Failed: ${item.error}`
+                              : `${item.label} (${item.status.toUpperCase()}) at ${formatRelativeTime(item.sentAt)}`
+                          }
+                          className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] font-medium ${
+                            item.status === 'failed'
+                              ? 'border-rose-500/40 bg-rose-500/12 text-rose-300'
+                              : item.status === 'read'
+                                ? 'border-emerald-400/40 bg-emerald-500/15 text-emerald-200'
+                                : 'border-teal-500/35 bg-teal-500/12 text-teal-200'
+                          }`}
+                        >
+                          {item.status === 'failed' ? (
+                            <AlertCircle className="h-3 w-3 shrink-0" aria-hidden="true" />
+                          ) : (
+                            <CheckCircle2 className="h-3 w-3 shrink-0" aria-hidden="true" />
+                          )}
+                          <span>{item.label}</span>
+                          {item.status === 'read' && (
+                            <span className="text-[9px] uppercase text-sky-300">Read</span>
+                          )}
+                          {item.status === 'delivered' && (
+                            <span className="text-[9px] uppercase text-teal-300">Deliv</span>
+                          )}
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
             <div className="flex items-start justify-between gap-4">
               <span className="shrink-0 text-slate-400">Remarks / Note</span>
               <div className="flex min-w-0 flex-col items-end gap-1.5 text-right">
@@ -892,6 +1019,7 @@ export function OrdersView({
               { id: 'in_transit', label: `In Transit (${inTransitCount})` },
               { id: 'delivered', label: `Delivered (${deliveredCount})` },
               { id: 'rto_return', label: `RTO Return (${rtoReturnCount})` },
+              { id: 'returned_courier', label: `Returned Courier (${returnedCourierCount})` },
               { id: 'high_rto', label: `High RTO (${highRtoCount})` },
               { id: 'pending', label: `Pending (${pendingCount})` },
               { id: 'confirmed', label: 'Confirmed' },
@@ -920,7 +1048,9 @@ export function OrdersView({
                               ? 'bg-teal-500/20 text-teal-200 ring-1 ring-inset ring-teal-400/40'
                               : tab.id === 'rto_return'
                                 ? 'bg-rose-500/20 text-rose-200 ring-1 ring-inset ring-rose-400/40'
-                                : 'bg-slate-800 text-white shadow-xs'
+                                : tab.id === 'returned_courier'
+                                  ? 'bg-orange-500/20 text-orange-200 ring-1 ring-inset ring-orange-400/40'
+                                  : 'bg-slate-800 text-white shadow-xs'
                   : 'text-slate-400 hover:text-slate-100'
               }`}
             >

@@ -10,6 +10,7 @@ import {
   Lock,
   MapPin,
   Menu,
+  MessageSquareText,
   Palette,
   PanelLeft,
   PanelLeftClose,
@@ -23,6 +24,7 @@ import {
 } from 'lucide-react';
 import { DashboardLockScreen } from './components/DashboardLockScreen';
 import { LiveAmbientBackground, type BackgroundMode } from './components/LiveAmbientBackground';
+import { MessageLogsView } from './components/MessageLogsView';
 import { MetaTemplatesView } from './components/MetaTemplatesView';
 import { OrdersView } from './components/OrdersView';
 import { PincodeCatalogView } from './components/PincodeCatalogView';
@@ -67,6 +69,7 @@ import type {
   ProductCatalogItem,
   StorefrontConfig,
   WhatsAppEngineMode,
+  WhatsAppMessageLog,
   WhatsAppState,
   WhatsAppTemplateKey,
 } from './lib/types';
@@ -79,6 +82,7 @@ type ActiveTab =
   | 'theme'
   | 'whatsapp'
   | 'templates'
+  | 'message_logs'
   | 'settings'
   | 'setup';
 
@@ -129,6 +133,7 @@ const NAV_ITEMS: Array<{
   { id: 'reports', label: 'Daily Reports & PDF', shortLabel: 'Reports', section: 'operations', icon: BarChart3 },
   { id: 'whatsapp', label: 'WhatsApp & API', shortLabel: 'WhatsApp', section: 'operations', icon: QrCode },
   { id: 'templates', label: 'Meta Templates', shortLabel: 'Templates', section: 'operations', icon: FileCheck2 },
+  { id: 'message_logs', label: 'Message Logs', shortLabel: 'Logs', section: 'operations', icon: MessageSquareText },
   { id: 'pincode', label: 'Pincode Catalog', shortLabel: 'Pincode', section: 'storefront', icon: MapPin },
   { id: 'seo', label: 'SEO Manager', shortLabel: 'SEO', section: 'storefront', icon: SearchCheck },
   { id: 'theme', label: 'Theme Studio', shortLabel: 'Theme', section: 'storefront', badge: 'Next', icon: Palette },
@@ -198,6 +203,8 @@ export default function App() {
   };
 
   const [orders, setOrders] = useState<OrderRecord[]>([]);
+  const [messageLogs, setMessageLogs] = useState<WhatsAppMessageLog[]>([]);
+  const [refreshingLogs, setRefreshingLogs] = useState(false);
   const [metrics, setMetrics] = useState<OrderMetrics>(EMPTY_METRICS);
   const [whatsapp, setWhatsapp] = useState<WhatsAppState>(EMPTY_WHATSAPP);
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
@@ -335,6 +342,9 @@ export default function App() {
       }
 
       setOrders(mergedOrders);
+      if (Array.isArray(data.messageLogs)) {
+        setMessageLogs(data.messageLogs);
+      }
       setMetrics(computeOrderMetrics(mergedOrders));
       setWhatsapp(mergeWithCloudWa(data.whatsapp));
       if (Array.isArray(data.products) && (data.products.length > 0 || current.products.length === 0)) {
@@ -724,6 +734,21 @@ export default function App() {
     return () => clearInterval(timer);
   }, [authState, fetchDashboard, whatsapp.status, activeTab]);
 
+  const handleRefreshMessageLogs = useCallback(async () => {
+    setRefreshingLogs(true);
+    try {
+      const res = await dashboardFetch('/api/message-logs');
+      if (res.ok) {
+        const data = (await res.json()) as { logs?: WhatsAppMessageLog[] };
+        if (Array.isArray(data.logs)) {
+          setMessageLogs(data.logs);
+        }
+      }
+    } finally {
+      setRefreshingLogs(false);
+    }
+  }, []);
+
   const handleVoteOrder = async (orderId: string, option: string, reason?: string) => {
     setBusyOrderId(orderId);
     try {
@@ -736,9 +761,15 @@ export default function App() {
         const data = (await res.json()) as {
           orders: OrderRecord[];
           metrics: OrderMetrics;
+          messageLogs?: WhatsAppMessageLog[];
         };
         setOrders(data.orders);
         setMetrics(data.metrics);
+        if (Array.isArray(data.messageLogs)) {
+          setMessageLogs(data.messageLogs);
+        } else {
+          void handleRefreshMessageLogs();
+        }
       }
     } finally {
       setBusyOrderId(null);
@@ -755,9 +786,13 @@ export default function App() {
         const data = (await res.json()) as {
           orders: OrderRecord[];
           metrics: OrderMetrics;
+          messageLogs?: WhatsAppMessageLog[];
         };
         setOrders(data.orders);
         setMetrics(data.metrics);
+        if (Array.isArray(data.messageLogs)) {
+          setMessageLogs(data.messageLogs);
+        }
       }
     } finally {
       setBusyOrderId(null);
@@ -774,9 +809,13 @@ export default function App() {
         const data = (await res.json()) as {
           orders: OrderRecord[];
           metrics: OrderMetrics;
+          messageLogs?: WhatsAppMessageLog[];
         };
         setOrders(data.orders);
         setMetrics(data.metrics);
+        if (Array.isArray(data.messageLogs)) {
+          setMessageLogs(data.messageLogs);
+        }
       }
     } finally {
       setBusyOrderId(null);
@@ -1461,6 +1500,10 @@ export default function App() {
       breadcrumb: `${settings.shopName} / Meta Templates`,
       title: 'Meta Utility Templates & Customer Notification Center',
     },
+    message_logs: {
+      breadcrumb: `${settings.shopName} / Message Logs`,
+      title: 'WhatsApp Message Logs & Anti-Repeat Delivery Audit',
+    },
     settings: {
       breadcrumb: `${settings.shopName} / Automation & Rules`,
       title: 'Shopify Credentials, Polls & Tracking Rules',
@@ -2103,6 +2146,7 @@ export default function App() {
             ) : activeTab === 'orders' ? (
               <OrdersView
                 orders={orders}
+                messageLogs={messageLogs}
                 metrics={metrics}
                 settings={settings}
                 selectedOrderId={selectedOrderId}
@@ -2114,6 +2158,7 @@ export default function App() {
                 onCancelInShopify={handleCancelOrderInShopify}
                 onSyncShopify={handleSyncShopify}
                 onOpenSettings={() => setActiveTab('settings')}
+                onOpenMessageLogs={() => setActiveTab('message_logs')}
                 busyOrderId={busyOrderId}
                 isSyncing={isSyncing}
                 syncMessage={syncMessage}
@@ -2190,6 +2235,17 @@ export default function App() {
                 onToggleSetting={handleSaveSettings}
                 onOpenApiLogin={() => setActiveTab('whatsapp')}
                 isBusy={whatsappBusy}
+              />
+            ) : activeTab === 'message_logs' ? (
+              <MessageLogsView
+                messageLogs={messageLogs}
+                orders={orders}
+                onRefresh={handleRefreshMessageLogs}
+                onInspectOrder={(orderId) => {
+                  setSelectedOrderId(orderId);
+                  setActiveTab('orders');
+                }}
+                isRefreshing={refreshingLogs}
               />
             ) : activeTab === 'settings' ? (
               <SettingsView
@@ -2275,6 +2331,8 @@ export default function App() {
             aria-label="More pages"
             className={`relative flex min-h-[48px] flex-col items-center justify-center gap-1 px-0.5 text-[10px] font-medium transition-colors active:scale-95 ${
               activeTab === 'whatsapp' ||
+              activeTab === 'templates' ||
+              activeTab === 'message_logs' ||
               activeTab === 'theme' ||
               activeTab === 'settings' ||
               activeTab === 'setup'

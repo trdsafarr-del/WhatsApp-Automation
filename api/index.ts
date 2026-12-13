@@ -81,8 +81,10 @@ app.get('/api/dashboard', async (_req: Request, res: Response) => {
     await store.flushRemote();
   }
   const orders = store.getOrders();
+  store.backfillMessageLogsFromOrders(false);
   res.json({
     orders,
+    messageLogs: store.getMessageLogs(),
     whatsapp: whatsappManager.getState(),
     settings: store.getSettings(),
     metrics: computeOrderMetrics(orders),
@@ -92,6 +94,15 @@ app.get('/api/dashboard', async (_req: Request, res: Response) => {
     cloudSyncEnabled: store.isCloudSyncEnabled(),
     upstashQuotaExceeded: store.isUpstashQuotaExceeded(),
     serverTime: new Date().toISOString(),
+  });
+});
+
+app.get('/api/message-logs', async (_req: Request, res: Response) => {
+  await store.ensureHydrated();
+  store.backfillMessageLogsFromOrders(false);
+  res.json({
+    ok: true,
+    messageLogs: store.getMessageLogs(),
   });
 });
 
@@ -637,13 +648,14 @@ app.post('/api/orders/:id/resend-poll', async (req: Request, res: Response) => {
     res.status(404).json({ error: 'Order not found' });
     return;
   }
-  const updated = await whatsappManager.dispatchOrderPoll(order);
+  const updated = await whatsappManager.dispatchOrderPoll(order, { forceManual: true });
   await store.flushRemote();
   const allOrders = store.getOrders();
   res.json({
     ok: true,
     order: updated,
     orders: allOrders,
+    messageLogs: store.getMessageLogs(),
     metrics: computeOrderMetrics(allOrders),
   });
 });
@@ -659,13 +671,14 @@ app.post('/api/orders/:id/send-tracking', async (req: Request, res: Response) =>
     res.status(400).json({ error: 'No tracking link or tracking number found on this order yet.' });
     return;
   }
-  const updated = await whatsappManager.dispatchTrackingMessage(order);
+  const updated = await whatsappManager.dispatchTrackingMessage(order, { forceManual: true });
   await store.flushRemote();
   const allOrders = store.getOrders();
   res.json({
     ok: true,
     order: updated,
     orders: allOrders,
+    messageLogs: store.getMessageLogs(),
     metrics: computeOrderMetrics(allOrders),
   });
 });

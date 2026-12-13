@@ -52,6 +52,36 @@ export interface OrderEvent {
   message: string;
 }
 
+export type WhatsAppMessageStage = WhatsAppTemplateKey;
+
+export type WhatsAppMessageLogStatus =
+  | 'sent'
+  | 'delivered'
+  | 'read'
+  | 'failed'
+  | 'skipped_duplicate';
+
+export interface WhatsAppMessageLog {
+  id: string;
+  dedupeKey: string;
+  orderId: string;
+  shopifyOrderId: string;
+  orderNumber: string;
+  customerName: string;
+  customerPhone: string;
+  stage: WhatsAppMessageStage;
+  stageLabel: string;
+  channel: 'cloud_api' | 'baileys_qr';
+  templateName?: string | null;
+  messagePreview: string;
+  whatsappMessageId?: string | null;
+  status: WhatsAppMessageLogStatus;
+  error?: string | null;
+  sentAt: string;
+  updatedAt: string;
+  source?: 'auto' | 'manual' | 'backfill';
+}
+
 export interface OrderRecord {
   id: string;
   shopifyOrderId: string;
@@ -358,6 +388,7 @@ export interface GeoSeoConfig {
 
 export interface DashboardPayload {
   orders: OrderRecord[];
+  messageLogs?: WhatsAppMessageLog[];
   whatsapp: WhatsAppState;
   settings: AppSettings;
   metrics: OrderMetrics;

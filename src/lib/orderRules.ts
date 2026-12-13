@@ -1081,6 +1081,7 @@ export type DispatchStatusCode =
   | 'in_transit'
   | 'delivered'
   | 'rto_return'
+  | 'returned_courier'
   | 'cancelled'
   | 'pending';
 
@@ -1112,6 +1113,13 @@ export function isOrderDispatched(
   );
 }
 
+function isOrderCancelledStatus(order: {
+  pollStatus?: OrderRecord['pollStatus'] | null;
+  shopifyCancelledAt?: string | null;
+}): boolean {
+  return order.pollStatus === 'cancelled_by_user' || Boolean(order.shopifyCancelledAt);
+}
+
 function hasRtoReturnNoteSignal(rawText?: string | null): boolean {
   if (!rawText) return false;
   const text = rawText.trim().toLowerCase().replace(/\s+/g, ' ');
@@ -1131,23 +1139,109 @@ function hasRtoReturnNoteSignal(rawText?: string | null): boolean {
     /\brto\s+(?:initiated|in[\s-]*transit|delivered|returned|dispatch(?:ed)?|manifested|marked|booked|pending|complete(?:d)?|received|return)\b/.test(
       text
     ) ||
-    /\breturn\s+(?:initiated|in[\s-]*transit|delivered|picked(?:\s*up)?|completed|received)\b/.test(
+    /\breturn\s+(?:initiated|in[\s-]*transit|delivered|picked(?:\s*up)?|completed|received|accepted)\b/.test(
       text
     ) ||
-    /\b(?:shipment|order|parcel|package)\s+returned\b/.test(text) ||
+    /\b(?:this\s+)?(?:shipment|order|parcel|package)\s+(?:has\s+been\s+|is\s+|was\s+)?returned\b/.test(
+      text
+    ) ||
     /\bundelivered[\s:-]+return\b/.test(text)
   );
 }
 
+function hasReturnedCourierNoteSignal(rawText?: string | null): boolean {
+  if (!rawText) return false;
+  const text = rawText.trim().toLowerCase().replace(/\s+/g, ' ');
+  if (!text) return false;
+
+  // Exclude pre-dispatch risk notes and active in-transit return notes
+  if (
+    /\b(?:high|low|medium|moderate)\s+rto\b/.test(text) ||
+    /\brto\s*[-:]?\s*risk\b/.test(text) ||
+    /\bin[\s-]*transit\s+for\s+return\b/.test(text) ||
+    /\brto\s+(?:initiated|in[\s-]*transit)\b/.test(text) ||
+    /\breturn\s+(?:initiated|in[\s-]*transit)\b/.test(text)
+  ) {
+    return false;
+  }
+
+  return (
+    text === 'returned' ||
+    /\b(?:this\s+)?(?:shipment|order|parcel|package)\s+(?:has\s+been\s+|is\s+|was\s+)?returned\b/.test(
+      text
+    ) ||
+    /\breturn\s+accepted\b/.test(text) ||
+    /\brto\s+(?:delivered|returned|complete(?:d)?|received)\b/.test(text) ||
+    /\breturn\s+(?:delivered|completed|received)\b/.test(text) ||
+    /\breturned\s+to\s+(?:origin|shipper|seller|warehouse|sender)\b/.test(text)
+  );
+}
+
 /**
- * Checks whether an order has actually entered RTO / Return (excluding pre-dispatch RTO Risk tags/notes).
+ * Checks whether an RTO courier shipment has physically arrived back / been delivered back to origin
+ * (e.g. Shopify note "This shipment has been Returned", Delhivery scan "RETURN Accepted",
+ * `shipmentStatus: 'rto_delivered' | 'returned'`, or tag "RTO Delivered").
+ * Never matches cancelled orders.
  */
-export function isOrderRtoReturn(
+export function isOrderReturnedCourier(
   order: Pick<OrderRecord, 'fulfillmentStatus' | 'shipmentStatus' | 'shopifyTags'> & {
+    pollStatus?: OrderRecord['pollStatus'] | null;
+    shopifyCancelledAt?: string | null;
     orderNote?: string | null;
     lastCourierScanRemark?: string | null;
   }
 ): boolean {
+  if (isOrderCancelledStatus(order)) return false;
+
+  const ship = (order.shipmentStatus || '').trim().toLowerCase();
+  if (ship === 'rto_delivered' || ship === 'returned') {
+    return true;
+  }
+
+  const fStatus = (order.fulfillmentStatus || '').trim().toLowerCase();
+  if (fStatus === 'returned') {
+    return true;
+  }
+
+  if (
+    hasReturnedCourierNoteSignal(order.orderNote) ||
+    hasReturnedCourierNoteSignal(order.lastCourierScanRemark)
+  ) {
+    return true;
+  }
+
+  const tags = parseNormalizedTags(order.shopifyTags);
+  return tags.some((tag) => {
+    if (tag.includes('risk') || tag.includes('in transit')) return false;
+    return (
+      tag === 'returned' ||
+      tag === 'rto delivered' ||
+      tag === 'rto_delivered' ||
+      tag === 'rto-delivered' ||
+      tag === 'rto returned' ||
+      tag === 'return delivered' ||
+      tag.includes('returned to origin') ||
+      tag.includes('order returned') ||
+      tag.includes('shipment returned')
+    );
+  });
+}
+
+/**
+ * Checks whether an order has actually entered RTO / Return (either In Transit For Return
+ * or already Returned Courier, excluding cancelled orders, restocked cancellations, and pre-dispatch RTO Risk tags/notes).
+ */
+export function isOrderRtoReturn(
+  order: Pick<OrderRecord, 'fulfillmentStatus' | 'shipmentStatus' | 'shopifyTags'> & {
+    pollStatus?: OrderRecord['pollStatus'] | null;
+    shopifyCancelledAt?: string | null;
+    orderNote?: string | null;
+    lastCourierScanRemark?: string | null;
+  }
+): boolean {
+  if (isOrderCancelledStatus(order)) return false;
+  if (isOrderReturnedCourier(order)) return true;
+
   const ship = (order.shipmentStatus || '').trim().toLowerCase();
   if (
     ship === 'failure' ||
@@ -1161,7 +1255,7 @@ export function isOrderRtoReturn(
   }
 
   const fStatus = (order.fulfillmentStatus || '').trim().toLowerCase();
-  if (fStatus === 'restocked' || fStatus === 'returned' || fStatus === 'rto') {
+  if (fStatus === 'returned' || fStatus === 'rto') {
     return true;
   }
 
@@ -1192,14 +1286,32 @@ export function isOrderRtoReturn(
 }
 
 /**
- * Checks whether an order has been delivered to the customer (and is not an RTO return).
+ * Checks whether an order is currently returning (RTO / "In Transit For Return")
+ * and has NOT yet physically arrived back at origin (Returned Courier).
  */
-export function isOrderDelivered(
+export function isOrderRtoInTransit(
   order: Pick<OrderRecord, 'fulfillmentStatus' | 'shipmentStatus' | 'shopifyTags'> & {
+    pollStatus?: OrderRecord['pollStatus'] | null;
+    shopifyCancelledAt?: string | null;
     orderNote?: string | null;
     lastCourierScanRemark?: string | null;
   }
 ): boolean {
+  return isOrderRtoReturn(order) && !isOrderReturnedCourier(order);
+}
+
+/**
+ * Checks whether an order has been delivered to the customer (and is not cancelled or an RTO return).
+ */
+export function isOrderDelivered(
+  order: Pick<OrderRecord, 'fulfillmentStatus' | 'shipmentStatus' | 'shopifyTags'> & {
+    pollStatus?: OrderRecord['pollStatus'] | null;
+    shopifyCancelledAt?: string | null;
+    orderNote?: string | null;
+    lastCourierScanRemark?: string | null;
+  }
+): boolean {
+  if (isOrderCancelledStatus(order)) return false;
   if (isOrderRtoReturn(order)) return false;
 
   const ship = (order.shipmentStatus || '').trim().toLowerCase();
@@ -1471,8 +1583,18 @@ export function getDispatchStatusInfo(
     | 'trackingUrl'
     | 'trackingSentAt'
     | 'trackingSentValue'
-  > & { orderNote?: string | null; lastCourierScanRemark?: string | null }
+  > & {
+    shopifyCancelledAt?: string | null;
+    orderNote?: string | null;
+    lastCourierScanRemark?: string | null;
+  }
 ): { code: DispatchStatusCode; label: string } {
+  if (isOrderCancelledStatus(order)) {
+    return { code: 'cancelled', label: 'Cancelled' };
+  }
+  if (isOrderReturnedCourier(order)) {
+    return { code: 'returned_courier', label: 'Returned Courier' };
+  }
   if (isOrderRtoReturn(order)) {
     return { code: 'rto_return', label: 'RTO Return' };
   }
@@ -1494,9 +1616,6 @@ export function getDispatchStatusInfo(
   }
   if (isOrderReadyToDispatch(order)) {
     return { code: 'ready', label: 'Dispatch Today' };
-  }
-  if (order.pollStatus === 'cancelled_by_user') {
-    return { code: 'cancelled', label: 'Cancelled' };
   }
   return { code: 'pending', label: 'Awaiting Confirm' };
 }
@@ -3381,25 +3500,37 @@ export function getOrderDeliveryDelayInfo(
   const slaDays = Math.max(1, Number(settings.deliverySlaDays) || 4);
   const pickupSlaHours = Math.max(12, Number(settings.pickupSlaHours) || 48);
 
-  if (isOrderRtoReturn(order)) {
-    return {
-      state: 'rto_return',
-      isActiveDelay: false,
-      isDelayedAny: false,
-      label: 'RTO Returned',
-      reason: order.lastCourierScanRemark || 'Returned to origin',
-      transitDays: null,
-      hoursSinceTracking: null,
-    };
-  }
-
-  if (order.pollStatus === 'cancelled_by_user') {
+  if (isOrderCancelledStatus(order)) {
     return {
       state: 'unshipped',
       isActiveDelay: false,
       isDelayedAny: false,
       label: 'Cancelled',
       reason: 'Cancelled before shipping',
+      transitDays: null,
+      hoursSinceTracking: null,
+    };
+  }
+
+  if (isOrderReturnedCourier(order)) {
+    return {
+      state: 'rto_return',
+      isActiveDelay: false,
+      isDelayedAny: false,
+      label: 'Returned Courier',
+      reason: order.orderNote || order.lastCourierScanRemark || 'Returned to origin',
+      transitDays: null,
+      hoursSinceTracking: null,
+    };
+  }
+
+  if (isOrderRtoReturn(order)) {
+    return {
+      state: 'rto_return',
+      isActiveDelay: false,
+      isDelayedAny: false,
+      label: 'RTO In Transit',
+      reason: order.orderNote || order.lastCourierScanRemark || 'In Transit For Return',
       transitDays: null,
       hoursSinceTracking: null,
     };

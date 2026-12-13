@@ -32,6 +32,9 @@ import type {
   OrderRecord,
   ProductCatalogItem,
   StorefrontConfig,
+  WhatsAppMessageLog,
+  WhatsAppMessageLogStatus,
+  WhatsAppMessageStage,
   WhatsAppState,
 } from '../src/lib/types.js';
 
@@ -63,6 +66,7 @@ function nextDbRevision(): string {
 export interface DatabaseState {
   settings: AppSettings;
   orders: OrderRecord[];
+  messageLogs: WhatsAppMessageLog[];
   products: ProductCatalogItem[];
   storefrontConfig: StorefrontConfig;
   geoSeoConfig: GeoSeoConfig;
@@ -74,6 +78,78 @@ export interface DatabaseState {
     phoneNumber: string | null;
     pushName: string | null;
   };
+}
+
+const MAX_MESSAGE_LOGS = 1500;
+
+const MESSAGE_STATUS_RANK: Record<WhatsAppMessageLogStatus, number> = {
+  skipped_duplicate: 0,
+  failed: 1,
+  sent: 2,
+  delivered: 3,
+  read: 4,
+};
+
+export const MESSAGE_STAGE_LABELS: Record<WhatsAppMessageStage, string> = {
+  order_confirm_poll: 'Order Confirmation Poll',
+  order_confirmed: 'Order Confirmed',
+  order_cancelled: 'Order Cancelled',
+  order_shipped: 'Shipped & Tracking',
+  out_for_delivery: 'Out for Delivery',
+  order_delivered: 'Order Delivered',
+};
+
+export function buildMessageDedupeKey(
+  orderId: string,
+  stage: WhatsAppMessageStage,
+  variant?: string | null
+): string {
+  const cleanOrder = String(orderId || '').trim();
+  const cleanVariant = (variant || '').trim().toLowerCase();
+  if (stage === 'order_shipped' && cleanVariant) {
+    return `${cleanOrder}:${stage}:${cleanVariant}`;
+  }
+  return `${cleanOrder}:${stage}`;
+}
+
+function mergeMessageLogEntry(
+  a: WhatsAppMessageLog,
+  b: WhatsAppMessageLog
+): WhatsAppMessageLog {
+  const rankA = MESSAGE_STATUS_RANK[a.status] ?? 0;
+  const rankB = MESSAGE_STATUS_RANK[b.status] ?? 0;
+  const preferB =
+    rankB > rankA ||
+    (rankB === rankA &&
+      Date.parse(b.updatedAt || b.sentAt || '0') > Date.parse(a.updatedAt || a.sentAt || '0'));
+  const winner = preferB ? b : a;
+  const loser = preferB ? a : b;
+  return {
+    ...loser,
+    ...winner,
+    whatsappMessageId: winner.whatsappMessageId || loser.whatsappMessageId || null,
+    templateName: winner.templateName || loser.templateName || null,
+    messagePreview:
+      winner.messagePreview && winner.messagePreview.length >= (loser.messagePreview?.length || 0)
+        ? winner.messagePreview
+        : loser.messagePreview || winner.messagePreview,
+    error: winner.status === 'failed' ? winner.error || loser.error || null : null,
+  };
+}
+
+function mergeMessageLogLists(
+  primary: WhatsAppMessageLog[],
+  secondary: WhatsAppMessageLog[]
+): WhatsAppMessageLog[] {
+  const byId = new Map<string, WhatsAppMessageLog>();
+  for (const item of [...secondary, ...primary]) {
+    if (!item || typeof item !== 'object' || !item.id || !item.orderId || !item.stage) continue;
+    const prev = byId.get(item.id);
+    byId.set(item.id, prev ? mergeMessageLogEntry(prev, item) : item);
+  }
+  return Array.from(byId.values())
+    .sort((a, b) => Date.parse(b.sentAt || '0') - Date.parse(a.sentAt || '0'))
+    .slice(0, MAX_MESSAGE_LOGS);
 }
 
 function ensureDataDir() {
@@ -486,6 +562,7 @@ class PersistentStore {
   private rtdbConfigSig: string | null = null;
   private rtdbOrderSigs = new Map<string, string>();
   private rtdbProductSigs = new Map<string, string>();
+  private rtdbMessageLogSigs = new Map<string, string>();
   private storefrontHydratedFromPersistence = false;
   private lastStorefrontFastRefreshAtMs = 0;
 
@@ -573,6 +650,19 @@ class PersistentStore {
       if (this.rtdbProductSigs.get(safeId) !== sig) {
         patch[`products/${safeId}`] = cleanProduct;
         this.rtdbProductSigs.set(safeId, sig);
+      }
+    }
+
+    for (const log of (this.state.messageLogs || []).slice(0, 600)) {
+      const safeId = toSafeFirestoreDocId(log.id || `msg-${log.dedupeKey}`, 'msg');
+      const cleanLog = stripUndefinedDeep({
+        ...log,
+        id: safeId,
+      });
+      const sig = computeContentSignature(cleanLog);
+      if (this.rtdbMessageLogSigs.get(safeId) !== sig) {
+        patch[`messageLogs/${safeId}`] = cleanLog;
+        this.rtdbMessageLogSigs.set(safeId, sig);
       }
     }
 
@@ -746,9 +836,10 @@ class PersistentStore {
               };
               orders?: Record<string, OrderRecord>;
               products?: Record<string, ProductCatalogItem>;
+              messageLogs?: Record<string, WhatsAppMessageLog>;
             }>('orderpulse');
 
-            if (rootNode && (rootNode.config || rootNode.orders || rootNode.products)) {
+            if (rootNode && (rootNode.config || rootNode.orders || rootNode.products || rootNode.messageLogs)) {
               const ordersArr =
                 rootNode.orders && typeof rootNode.orders === 'object'
                   ? Object.values(rootNode.orders).filter(
@@ -761,6 +852,13 @@ class PersistentStore {
                       (p): p is ProductCatalogItem => Boolean(p && typeof p === 'object' && p.title)
                     )
                   : [];
+              const messageLogsArr =
+                rootNode.messageLogs && typeof rootNode.messageLogs === 'object'
+                  ? Object.values(rootNode.messageLogs).filter(
+                      (m): m is WhatsAppMessageLog =>
+                        Boolean(m && typeof m === 'object' && m.orderId && m.stage)
+                    )
+                  : [];
 
               this.restoreFromCloudBackup({
                 settings: rootNode.config?.settings,
@@ -769,6 +867,7 @@ class PersistentStore {
                 whatsappMeta: rootNode.config?.whatsappMeta,
                 orders: ordersArr,
                 products: productsArr,
+                messageLogs: messageLogsArr,
               });
 
               // Seed local signature maps so we don't re-write unchanged nodes back to RTDB
@@ -809,6 +908,12 @@ class PersistentStore {
                   blockedPincodes: Array.isArray(p.blockedPincodes) ? p.blockedPincodes : [],
                 });
                 this.rtdbProductSigs.set(safeId, computeContentSignature(clean));
+              }
+              this.rtdbMessageLogSigs.clear();
+              for (const log of messageLogsArr) {
+                const safeId = toSafeFirestoreDocId(log.id || `msg-${log.dedupeKey}`, 'msg');
+                const clean = stripUndefinedDeep({ ...log, id: safeId });
+                this.rtdbMessageLogSigs.set(safeId, computeContentSignature(clean));
               }
               this.lastSyncedRev = remoteRev || nextDbRevision();
             } else if (
@@ -965,9 +1070,13 @@ class PersistentStore {
               heartbeatMeta?.activeHostKind ||
               null;
 
+            const remoteLogs = Array.isArray(parsed.messageLogs) ? parsed.messageLogs : [];
+            const combinedLogs = mergeMessageLogLists(this.state.messageLogs || [], remoteLogs);
+
             this.state = {
               settings: mergedSettings,
               orders: cleanedOrders,
+              messageLogs: combinedLogs,
               products: Array.from(mergedProductsMap.values()),
               storefrontConfig: mergedStorefrontConfig,
               geoSeoConfig: mergedGeoSeoConfig,
@@ -984,6 +1093,7 @@ class PersistentStore {
                 pushName: parsed.whatsappMeta?.pushName || null,
               },
             };
+            this.backfillMessageLogsFromOrders(false);
             this.storefrontHydratedFromPersistence = true;
             this.writeLocalState(this.state);
 
@@ -1056,6 +1166,7 @@ class PersistentStore {
       const loaded: DatabaseState = {
         settings: mergedSettings,
         orders: cleanedOrders,
+        messageLogs: Array.isArray(parsed.messageLogs) ? parsed.messageLogs : [],
         products: Array.isArray(parsed.products) ? parsed.products : [],
         storefrontConfig: {
           ...DEFAULT_STOREFRONT_CONFIG,
@@ -1113,6 +1224,7 @@ class PersistentStore {
     const initial: DatabaseState = {
       settings: hydrateEnvDefaults(DEFAULT_SETTINGS),
       orders: [],
+      messageLogs: [],
       products: [],
       storefrontConfig: { ...DEFAULT_STOREFRONT_CONFIG },
       geoSeoConfig: { ...DEFAULT_GEO_SEO_CONFIG },
@@ -1484,6 +1596,248 @@ class PersistentStore {
     return order;
   }
 
+  getMessageLogs(): WhatsAppMessageLog[] {
+    if (!Array.isArray(this.state.messageLogs)) {
+      this.state.messageLogs = [];
+    }
+    return this.state.messageLogs;
+  }
+
+  /**
+   * Returns an existing successfully sent/delivered/read WhatsAppMessageLog for this order + stage
+   * (optionally scoped by tracking variant) so automated syncs/webhooks NEVER repeat a message.
+   */
+  hasSentMessageLog(
+    orderId: string,
+    stage: WhatsAppMessageStage,
+    variant?: string | null,
+    shopifyOrderId?: string | null
+  ): WhatsAppMessageLog | undefined {
+    const logs = this.getMessageLogs();
+    const expectedKey = buildMessageDedupeKey(orderId, stage, variant);
+    const altKey = shopifyOrderId
+      ? buildMessageDedupeKey(`ord-${shopifyOrderId}`, stage, variant)
+      : '';
+    return logs.find((log) => {
+      if (log.status !== 'sent' && log.status !== 'delivered' && log.status !== 'read') {
+        return false;
+      }
+      if (log.dedupeKey === expectedKey || (altKey && log.dedupeKey === altKey)) {
+        return true;
+      }
+      const sameOrder =
+        log.orderId === orderId ||
+        (Boolean(shopifyOrderId) && log.shopifyOrderId === shopifyOrderId);
+      if (!sameOrder || log.stage !== stage) return false;
+      // For non-tracking stages, any sent log for that order+stage blocks repeats
+      if (stage !== 'order_shipped' || !variant) return true;
+      return log.dedupeKey.endsWith(`:${variant.trim().toLowerCase()}`);
+    });
+  }
+
+  recordMessageLog(
+    entry: Omit<WhatsAppMessageLog, 'id' | 'updatedAt' | 'stageLabel' | 'dedupeKey'> & {
+      id?: string;
+      dedupeKey?: string;
+      stageLabel?: string;
+      variant?: string | null;
+    }
+  ): WhatsAppMessageLog {
+    if (!Array.isArray(this.state.messageLogs)) {
+      this.state.messageLogs = [];
+    }
+    const now = new Date().toISOString();
+    const dedupeKey =
+      entry.dedupeKey || buildMessageDedupeKey(entry.orderId, entry.stage, entry.variant);
+    const id =
+      entry.id ||
+      toSafeFirestoreDocId(
+        entry.whatsappMessageId
+          ? `msg-${entry.stage}-${entry.orderId}-${entry.whatsappMessageId.slice(-10)}`
+          : `msg-${entry.stage}-${entry.orderId}-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+        'msg'
+      );
+    const fullLog: WhatsAppMessageLog = {
+      id,
+      dedupeKey,
+      orderId: entry.orderId,
+      shopifyOrderId: entry.shopifyOrderId,
+      orderNumber: entry.orderNumber,
+      customerName: entry.customerName,
+      customerPhone: entry.customerPhone,
+      stage: entry.stage,
+      stageLabel: entry.stageLabel || MESSAGE_STAGE_LABELS[entry.stage] || entry.stage,
+      channel: entry.channel,
+      templateName: entry.templateName || null,
+      messagePreview: (entry.messagePreview || '').slice(0, 600),
+      whatsappMessageId: entry.whatsappMessageId || null,
+      status: entry.status,
+      error: entry.error || null,
+      sentAt: entry.sentAt || now,
+      updatedAt: now,
+      source: entry.source || 'auto',
+    };
+
+    const existingIdx = this.state.messageLogs.findIndex(
+      (m) =>
+        m.id === fullLog.id ||
+        (Boolean(fullLog.whatsappMessageId) && m.whatsappMessageId === fullLog.whatsappMessageId)
+    );
+    if (existingIdx >= 0) {
+      this.state.messageLogs[existingIdx] = mergeMessageLogEntry(
+        this.state.messageLogs[existingIdx],
+        fullLog
+      );
+    } else {
+      this.state.messageLogs.unshift(fullLog);
+    }
+    this.state.messageLogs.sort((a, b) => Date.parse(b.sentAt || '0') - Date.parse(a.sentAt || '0'));
+    if (this.state.messageLogs.length > MAX_MESSAGE_LOGS) {
+      this.state.messageLogs = this.state.messageLogs.slice(0, MAX_MESSAGE_LOGS);
+    }
+    this.persistState(this.state);
+    return existingIdx >= 0 ? this.state.messageLogs[existingIdx] : fullLog;
+  }
+
+  updateMessageLogStatusByWamid(
+    wamid: string,
+    status: 'sent' | 'delivered' | 'read' | 'failed',
+    errorText?: string | null
+  ): WhatsAppMessageLog | null {
+    const cleanWamid = String(wamid || '').trim();
+    if (!cleanWamid) return null;
+    const logs = this.getMessageLogs();
+    const target = logs.find((m) => m.whatsappMessageId === cleanWamid);
+    if (!target) return null;
+
+    const prevRank = MESSAGE_STATUS_RANK[target.status] ?? 0;
+    const nextRank = MESSAGE_STATUS_RANK[status] ?? 0;
+    if (status !== 'failed' && nextRank <= prevRank) {
+      return target;
+    }
+
+    target.status = status;
+    target.error = status === 'failed' ? errorText || 'Meta delivery failed' : null;
+    target.updatedAt = new Date().toISOString();
+    this.persistState(this.state);
+    return target;
+  }
+
+  /**
+   * Idempotently backfills messageLogs from existing order sent timestamps (`pollSentAt`,
+   * `confirmNoticeSentAt`, `cancelNoticeSentAt`, `trackingSentAt`, `outForDeliverySentAt`,
+   * `deliveredNoticeSentAt`) so historical orders are immediately protected against duplicates
+   * and visible inside the Message Logs dashboard.
+   */
+  backfillMessageLogsFromOrders(persist = true): number {
+    if (!Array.isArray(this.state.messageLogs)) {
+      this.state.messageLogs = [];
+    }
+    let added = 0;
+    const defaultChannel: 'cloud_api' | 'baileys_qr' =
+      this.state.settings.whatsappMode === 'cloud_api' ? 'cloud_api' : 'baileys_qr';
+
+    const trySeed = (
+      order: OrderRecord,
+      stage: WhatsAppMessageStage,
+      sentAt: string | null | undefined,
+      preview: string,
+      opts?: { variant?: string | null; wamid?: string | null; status?: WhatsAppMessageLogStatus }
+    ) => {
+      if (!sentAt) return;
+      if (this.hasSentMessageLog(order.id, stage, opts?.variant, order.shopifyOrderId)) return;
+      const dedupeKey = buildMessageDedupeKey(order.id, stage, opts?.variant);
+      const id = toSafeFirestoreDocId(`msg-bf-${stage}-${order.id}`, 'msg');
+      if (this.state.messageLogs.some((m) => m.id === id || m.dedupeKey === dedupeKey)) return;
+      this.state.messageLogs.push({
+        id,
+        dedupeKey,
+        orderId: order.id,
+        shopifyOrderId: order.shopifyOrderId,
+        orderNumber: order.orderNumber,
+        customerName: order.customerName,
+        customerPhone: order.customerPhone,
+        stage,
+        stageLabel: MESSAGE_STAGE_LABELS[stage],
+        channel: defaultChannel,
+        templateName: null,
+        messagePreview: preview.slice(0, 600),
+        whatsappMessageId: opts?.wamid || null,
+        status: opts?.status || 'sent',
+        error: null,
+        sentAt,
+        updatedAt: sentAt,
+        source: 'backfill',
+      });
+      added += 1;
+    };
+
+    for (const order of this.state.orders) {
+      const pollStatus: WhatsAppMessageLogStatus =
+        order.whatsappDeliveryStatus === 'read'
+          ? 'read'
+          : order.whatsappDeliveryStatus === 'delivered'
+            ? 'delivered'
+            : order.whatsappDeliveryStatus === 'failed'
+              ? 'failed'
+              : 'sent';
+      trySeed(
+        order,
+        'order_confirm_poll',
+        order.pollSentAt,
+        order.pollQuestion || `Order confirmation poll for ${order.orderNumber}`,
+        { wamid: order.whatsappMessageId, status: pollStatus }
+      );
+      trySeed(
+        order,
+        'order_confirmed',
+        order.confirmNoticeSentAt,
+        `Order Confirmed notification for ${order.orderNumber} (${order.lineItemsSummary || 'items'})`
+      );
+      trySeed(
+        order,
+        'order_cancelled',
+        order.cancelNoticeSentAt,
+        `Order Cancelled notification for ${order.orderNumber}`
+      );
+      trySeed(
+        order,
+        'order_shipped',
+        order.trackingSentAt,
+        `Shipped & tracking update for ${order.orderNumber}${order.trackingSentValue ? ` (${order.trackingSentValue})` : ''}`,
+        { variant: order.trackingSentValue || order.trackingUrl || order.trackingNumber || null }
+      );
+      trySeed(
+        order,
+        'out_for_delivery',
+        order.outForDeliverySentAt,
+        `Out for Delivery notification for ${order.orderNumber}`
+      );
+      trySeed(
+        order,
+        'order_delivered',
+        order.deliveredNoticeSentAt,
+        `Order Delivered notification for ${order.orderNumber}`
+      );
+    }
+
+    if (added > 0) {
+      this.state.messageLogs.sort((a, b) => Date.parse(b.sentAt || '0') - Date.parse(a.sentAt || '0'));
+      if (this.state.messageLogs.length > MAX_MESSAGE_LOGS) {
+        this.state.messageLogs = this.state.messageLogs.slice(0, MAX_MESSAGE_LOGS);
+      }
+    }
+    if (
+      persist &&
+      (added > 0 ||
+        (this.state.messageLogs.length > 0 &&
+          this.rtdbMessageLogSigs.size < this.state.messageLogs.length))
+    ) {
+      this.persistState(this.state);
+    }
+    return added;
+  }
+
   getWhatsAppMeta() {
     return this.state.whatsappMeta;
   }
@@ -1731,6 +2085,7 @@ class PersistentStore {
   restoreFromCloudBackup(payload: {
     settings?: Partial<AppSettings>;
     orders?: OrderRecord[];
+    messageLogs?: WhatsAppMessageLog[];
     products?: ProductCatalogItem[];
     storefrontConfig?: Partial<StorefrontConfig>;
     geoSeoConfig?: Partial<GeoSeoConfig>;
@@ -1955,6 +2310,14 @@ class PersistentStore {
       this.state.products = Array.from(prodMap.values());
     }
 
+    if (Array.isArray(payload.messageLogs) && payload.messageLogs.length > 0) {
+      this.state.messageLogs = mergeMessageLogLists(
+        this.state.messageLogs || [],
+        payload.messageLogs
+      );
+    }
+
+    this.backfillMessageLogsFromOrders(false);
     this.writeLocalState(this.state);
     return { restoredOrders, restoredProducts, restoredSettings };
   }

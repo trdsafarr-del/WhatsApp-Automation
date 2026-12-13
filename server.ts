@@ -114,8 +114,10 @@ async function startServer() {
       void syncShopifyOrdersNow('auto');
     }
     const orders = store.getOrders();
+    store.backfillMessageLogsFromOrders(false);
     res.json({
       orders,
+      messageLogs: store.getMessageLogs(),
       whatsapp: whatsappManager.getState(),
       settings: store.getSettings(),
       metrics: computeOrderMetrics(orders),
@@ -125,6 +127,15 @@ async function startServer() {
       cloudSyncEnabled: store.isCloudSyncEnabled(),
       upstashQuotaExceeded: store.isUpstashQuotaExceeded(),
       serverTime: new Date().toISOString(),
+    });
+  });
+
+  app.get('/api/message-logs', async (_req: Request, res: Response) => {
+    await store.ensureHydrated();
+    store.backfillMessageLogsFromOrders(false);
+    res.json({
+      ok: true,
+      messageLogs: store.getMessageLogs(),
     });
   });
 
@@ -678,12 +689,13 @@ async function startServer() {
       res.status(404).json({ error: 'Order not found' });
       return;
     }
-    const updated = await whatsappManager.dispatchOrderPoll(order);
+    const updated = await whatsappManager.dispatchOrderPoll(order, { forceManual: true });
     const allOrders = store.getOrders();
     res.json({
       ok: true,
       order: updated,
       orders: allOrders,
+      messageLogs: store.getMessageLogs(),
       metrics: computeOrderMetrics(allOrders),
     });
   });
@@ -700,12 +712,13 @@ async function startServer() {
       res.status(400).json({ error: 'No tracking link or tracking number found on this order yet.' });
       return;
     }
-    const updated = await whatsappManager.dispatchTrackingMessage(order);
+    const updated = await whatsappManager.dispatchTrackingMessage(order, { forceManual: true });
     const allOrders = store.getOrders();
     res.json({
       ok: true,
       order: updated,
       orders: allOrders,
+      messageLogs: store.getMessageLogs(),
       metrics: computeOrderMetrics(allOrders),
     });
   });

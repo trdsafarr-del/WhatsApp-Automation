@@ -1510,7 +1510,10 @@ class WhatsAppManager {
     }
   }
 
-  async dispatchOrderPoll(order: OrderRecord): Promise<OrderRecord> {
+  async dispatchOrderPoll(
+    order: OrderRecord,
+    options?: { forceManual?: boolean }
+  ): Promise<OrderRecord> {
     if (this.inFlightDispatches.has(order.id)) {
       return store.getOrderById(order.id) || order;
     }
@@ -1519,7 +1522,22 @@ class WhatsAppManager {
     try {
       const current = store.getOrderById(order.id) || order;
       const settings = store.getSettings();
-      const { question, options } = formatPollPayload(current, settings);
+      const source: 'auto' | 'manual' = options?.forceManual ? 'manual' : 'auto';
+
+      // Hard anti-repeat guard: never auto-send a duplicate confirmation poll if already logged or sent
+      if (!options?.forceManual) {
+        const existingLog = store.hasSentMessageLog(
+          current.id,
+          'order_confirm_poll',
+          null,
+          current.shopifyOrderId
+        );
+        if (existingLog || current.pollSentAt) {
+          return current;
+        }
+      }
+
+      const { question, options: pollOptions } = formatPollPayload(current, settings);
       const jid = normalizePhoneToWhatsAppJid(
         current.customerPhone,
         settings.defaultCountryCode
@@ -1530,6 +1548,20 @@ class WhatsAppManager {
       if (!jid) {
         current.pollStatus = 'failed';
         store.upsertOrder(current);
+        store.recordMessageLog({
+          orderId: current.id,
+          shopifyOrderId: current.shopifyOrderId,
+          orderNumber: current.orderNumber,
+          customerName: current.customerName,
+          customerPhone: current.customerPhone,
+          stage: 'order_confirm_poll',
+          channel: isWhatsAppCloudActive(settings) ? 'cloud_api' : 'baileys_qr',
+          messagePreview: question,
+          status: 'failed',
+          error: `Invalid phone number "${current.customerPhone || 'empty'}"`,
+          sentAt: new Date().toISOString(),
+          source,
+        });
         store.appendOrderEvent(current.id, {
           actor: 'system',
           message: `Cannot send WhatsApp Poll: invalid phone number "${current.customerPhone || 'empty'}"`,
@@ -1542,11 +1574,26 @@ class WhatsAppManager {
           settings,
           current,
           question,
-          [options[0] || 'Confirm Order', options[1] || 'Cancel Order']
+          [pollOptions[0] || 'Confirm Order', pollOptions[1] || 'Cancel Order']
         );
         if (!sent.ok) {
           current.pollStatus = 'failed';
           store.upsertOrder(current);
+          store.recordMessageLog({
+            orderId: current.id,
+            shopifyOrderId: current.shopifyOrderId,
+            orderNumber: current.orderNumber,
+            customerName: current.customerName,
+            customerPhone: current.customerPhone,
+            stage: 'order_confirm_poll',
+            channel: 'cloud_api',
+            templateName: sent.usedTemplate || null,
+            messagePreview: question,
+            status: 'failed',
+            error: sent.error || 'WhatsApp Cloud API send failed',
+            sentAt: new Date().toISOString(),
+            source,
+          });
           store.appendOrderEvent(current.id, {
             actor: 'system',
             message: `WhatsApp Cloud API send error: ${sent.error || 'failed'}`,
@@ -1556,6 +1603,7 @@ class WhatsAppManager {
         }
 
         const msgId = sent.messageId || `wamid.${Date.now()}`;
+        const sentAt = new Date().toISOString();
         const waitingTag = (settings.waitingTag || 'waiting for confirmation').trim();
         const hasLiveShopify = hasLiveShopifyCredentials(settings);
         let nextTags = current.shopifyTags;
@@ -1581,15 +1629,30 @@ class WhatsAppManager {
         current.whatsappDeliveryStatus = 'sent';
         current.whatsappDeliveryError = null;
         current.pollStatus = 'poll_sent';
-        current.pollSentAt = new Date().toISOString();
+        current.pollSentAt = sentAt;
         current.shopifyTags = nextTags;
         current.shopifySynced = shopifySynced || !hasLiveShopify;
         store.upsertOrder(current);
+        store.recordMessageLog({
+          orderId: current.id,
+          shopifyOrderId: current.shopifyOrderId,
+          orderNumber: current.orderNumber,
+          customerName: current.customerName,
+          customerPhone: current.customerPhone,
+          stage: 'order_confirm_poll',
+          channel: 'cloud_api',
+          templateName: sent.usedTemplate || null,
+          messagePreview: question,
+          whatsappMessageId: msgId,
+          status: 'sent',
+          sentAt,
+          source,
+        });
         store.appendOrderEvent(current.id, {
           actor: 'whatsapp',
           message: sent.usedTemplate
             ? `WhatsApp Cloud API Utility Template ("${sent.usedTemplate}") confirmation poll sent to ${current.customerPhone}`
-            : `WhatsApp Cloud API interactive confirmation ("${options[0]}" / "${options[1]}") sent to ${current.customerPhone}`,
+            : `WhatsApp Cloud API interactive confirmation ("${pollOptions[0]}" / "${pollOptions[1]}") sent to ${current.customerPhone}`,
         });
         if (waitingTag) {
           store.appendOrderEvent(current.id, {
@@ -1620,17 +1683,18 @@ class WhatsAppManager {
           const sent = await this.sock.sendMessage(targetJid, {
             poll: {
               name: question,
-              values: options,
+              values: pollOptions,
               selectableCount: 1,
             },
           });
           const msgId = sent?.key?.id || `WA-${Date.now()}`;
+          const sentAt = new Date().toISOString();
           if (sent && sent.key?.id) {
             store.savePollMessage(
               sent.key.id,
               serializePollCacheEntry({
                 sent,
-                options,
+                options: pollOptions,
                 question,
                 orderId: current.id,
                 targetJid,
@@ -1664,13 +1728,27 @@ class WhatsAppManager {
           current.whatsappMessageId = msgId;
           current.whatsappTargetJid = targetJid;
           current.pollStatus = 'poll_sent';
-          current.pollSentAt = new Date().toISOString();
+          current.pollSentAt = sentAt;
           current.shopifyTags = nextTags;
           current.shopifySynced = shopifySynced || !hasLiveShopify;
           store.upsertOrder(current);
+          store.recordMessageLog({
+            orderId: current.id,
+            shopifyOrderId: current.shopifyOrderId,
+            orderNumber: current.orderNumber,
+            customerName: current.customerName,
+            customerPhone: current.customerPhone,
+            stage: 'order_confirm_poll',
+            channel: 'baileys_qr',
+            messagePreview: question,
+            whatsappMessageId: msgId,
+            status: 'sent',
+            sentAt,
+            source,
+          });
           store.appendOrderEvent(current.id, {
             actor: 'whatsapp',
-            message: `WhatsApp Poll ("${options[0]}" / "${options[1]}") sent to ${current.customerPhone}`,
+            message: `WhatsApp Poll ("${pollOptions[0]}" / "${pollOptions[1]}") sent to ${current.customerPhone}`,
           });
           if (waitingTag) {
             store.appendOrderEvent(current.id, {
@@ -1689,6 +1767,22 @@ class WhatsAppManager {
           const transient = !this.isConnected() || isTransientWhatsAppError(errMsg);
           current.pollStatus = transient ? 'queued' : 'failed';
           store.upsertOrder(current);
+          if (!transient) {
+            store.recordMessageLog({
+              orderId: current.id,
+              shopifyOrderId: current.shopifyOrderId,
+              orderNumber: current.orderNumber,
+              customerName: current.customerName,
+              customerPhone: current.customerPhone,
+              stage: 'order_confirm_poll',
+              channel: 'baileys_qr',
+              messagePreview: question,
+              status: 'failed',
+              error: errMsg,
+              sentAt: new Date().toISOString(),
+              source,
+            });
+          }
           store.appendOrderEvent(current.id, {
             actor: 'system',
             message: transient
@@ -1714,7 +1808,10 @@ class WhatsAppManager {
     }
   }
 
-  async dispatchTrackingMessage(order: OrderRecord): Promise<OrderRecord> {
+  async dispatchTrackingMessage(
+    order: OrderRecord,
+    options?: { forceManual?: boolean }
+  ): Promise<OrderRecord> {
     if (this.inFlightTracking.has(order.id)) {
       return store.getOrderById(order.id) || order;
     }
@@ -1723,9 +1820,23 @@ class WhatsAppManager {
     try {
       const current = store.getOrderById(order.id) || order;
       const settings = store.getSettings();
+      const source: 'auto' | 'manual' = options?.forceManual ? 'manual' : 'auto';
       const trackingValue = (current.trackingUrl || current.trackingNumber || '').trim();
       if (!trackingValue) {
         return current;
+      }
+
+      // Hard anti-repeat guard: never auto-send tracking again for the same tracking link/AWB
+      if (!options?.forceManual) {
+        const existingLog = store.hasSentMessageLog(
+          current.id,
+          'order_shipped',
+          trackingValue,
+          current.shopifyOrderId
+        );
+        if (existingLog || (current.trackingSentAt && current.trackingSentValue === trackingValue)) {
+          return current;
+        }
       }
 
       const phoneJid = normalizePhoneToWhatsAppJid(
@@ -1741,12 +1852,13 @@ class WhatsAppManager {
         return store.getOrderById(current.id) || current;
       }
 
+      const messageText = formatOrderTemplate(
+        settings.trackingMessageTemplate || DEFAULT_SETTINGS.trackingMessageTemplate,
+        current,
+        settings
+      );
+
       if (isWhatsAppCloudActive(settings)) {
-        const messageText = formatOrderTemplate(
-          settings.trackingMessageTemplate || DEFAULT_SETTINGS.trackingMessageTemplate,
-          current,
-          settings
-        );
         const sent = await sendWhatsAppCloudLifecycleNotification(
           settings,
           current,
@@ -1754,16 +1866,50 @@ class WhatsAppManager {
           messageText
         );
         if (!sent.ok) {
+          store.recordMessageLog({
+            orderId: current.id,
+            shopifyOrderId: current.shopifyOrderId,
+            orderNumber: current.orderNumber,
+            customerName: current.customerName,
+            customerPhone: current.customerPhone,
+            stage: 'order_shipped',
+            variant: trackingValue,
+            channel: 'cloud_api',
+            templateName: sent.usedTemplate || null,
+            messagePreview: messageText,
+            status: 'failed',
+            error: sent.error || 'Tracking WhatsApp Cloud API error',
+            sentAt: new Date().toISOString(),
+            source,
+          });
           store.appendOrderEvent(current.id, {
             actor: 'system',
             message: `Tracking WhatsApp Cloud API error: ${sent.error || 'failed'}`,
           });
+          await store.flushRemote();
           return store.getOrderById(current.id) || current;
         }
+        const sentAt = new Date().toISOString();
         current.whatsappTargetJid = targetJid;
-        current.trackingSentAt = new Date().toISOString();
+        current.trackingSentAt = sentAt;
         current.trackingSentValue = trackingValue;
         store.upsertOrder(current);
+        store.recordMessageLog({
+          orderId: current.id,
+          shopifyOrderId: current.shopifyOrderId,
+          orderNumber: current.orderNumber,
+          customerName: current.customerName,
+          customerPhone: current.customerPhone,
+          stage: 'order_shipped',
+          variant: trackingValue,
+          channel: 'cloud_api',
+          templateName: sent.usedTemplate || null,
+          messagePreview: messageText,
+          whatsappMessageId: sent.messageId || null,
+          status: 'sent',
+          sentAt,
+          source,
+        });
         store.appendOrderEvent(current.id, {
           actor: 'whatsapp',
           message: sent.usedTemplate
@@ -1793,26 +1939,52 @@ class WhatsAppManager {
         }
       }
 
-      const messageText = formatOrderTemplate(
-        settings.trackingMessageTemplate || DEFAULT_SETTINGS.trackingMessageTemplate,
-        current,
-        settings
-      );
-
-      await this.sock.sendMessage(targetJid, { text: messageText });
+      const sent = await this.sock.sendMessage(targetJid, { text: messageText });
+      const sentAt = new Date().toISOString();
       current.whatsappTargetJid = targetJid;
-      current.trackingSentAt = new Date().toISOString();
+      current.trackingSentAt = sentAt;
       current.trackingSentValue = trackingValue;
       store.upsertOrder(current);
+      store.recordMessageLog({
+        orderId: current.id,
+        shopifyOrderId: current.shopifyOrderId,
+        orderNumber: current.orderNumber,
+        customerName: current.customerName,
+        customerPhone: current.customerPhone,
+        stage: 'order_shipped',
+        variant: trackingValue,
+        channel: 'baileys_qr',
+        messagePreview: messageText,
+        whatsappMessageId: sent?.key?.id || null,
+        status: 'sent',
+        sentAt,
+        source,
+      });
       store.appendOrderEvent(current.id, {
         actor: 'whatsapp',
         message: `Tracking update sent on WhatsApp to ${current.customerPhone} (${trackingValue})`,
       });
+      await store.flushRemote();
       return store.getOrderById(current.id) || current;
     } catch (err) {
+      const errMsg = err instanceof Error ? err.message : 'failed';
+      store.recordMessageLog({
+        orderId: order.id,
+        shopifyOrderId: order.shopifyOrderId,
+        orderNumber: order.orderNumber,
+        customerName: order.customerName,
+        customerPhone: order.customerPhone,
+        stage: 'order_shipped',
+        channel: isWhatsAppCloudActive(store.getSettings()) ? 'cloud_api' : 'baileys_qr',
+        messagePreview: `Tracking update for ${order.orderNumber}`,
+        status: 'failed',
+        error: errMsg,
+        sentAt: new Date().toISOString(),
+        source: options?.forceManual ? 'manual' : 'auto',
+      });
       store.appendOrderEvent(order.id, {
         actor: 'system',
-        message: `Tracking WhatsApp send error: ${err instanceof Error ? err.message : 'failed'}`,
+        message: `Tracking WhatsApp send error: ${errMsg}`,
       });
       return store.getOrderById(order.id) || order;
     } finally {
@@ -1838,6 +2010,23 @@ class WhatsAppManager {
       if (stage === 'out_for_delivery' && current.outForDeliverySentAt) return current;
       if (stage === 'order_delivered' && current.deliveredNoticeSentAt) return current;
       if (stage === 'order_cancelled' && current.cancelNoticeSentAt) return current;
+
+      // Hard anti-repeat guard via persistent Message Log (survives restarts & multi-host sync)
+      const existingLog = store.hasSentMessageLog(
+        current.id,
+        stage,
+        null,
+        current.shopifyOrderId
+      );
+      if (existingLog) {
+        const loggedAt = existingLog.sentAt || new Date().toISOString();
+        if (stage === 'order_confirmed' && !current.confirmNoticeSentAt) current.confirmNoticeSentAt = loggedAt;
+        if (stage === 'out_for_delivery' && !current.outForDeliverySentAt) current.outForDeliverySentAt = loggedAt;
+        if (stage === 'order_delivered' && !current.deliveredNoticeSentAt) current.deliveredNoticeSentAt = loggedAt;
+        if (stage === 'order_cancelled' && !current.cancelNoticeSentAt) current.cancelNoticeSentAt = loggedAt;
+        store.upsertOrder(current);
+        return current;
+      }
 
       const phoneJid = normalizePhoneToWhatsAppJid(
         current.customerPhone,
@@ -1877,6 +2066,21 @@ class WhatsAppManager {
           fallbackText
         );
         if (!sent.ok) {
+          store.recordMessageLog({
+            orderId: current.id,
+            shopifyOrderId: current.shopifyOrderId,
+            orderNumber: current.orderNumber,
+            customerName: current.customerName,
+            customerPhone: current.customerPhone,
+            stage,
+            channel: 'cloud_api',
+            templateName: sent.usedTemplate || null,
+            messagePreview: fallbackText,
+            status: 'failed',
+            error: sent.error || `${stageLabel} Cloud API error`,
+            sentAt: new Date().toISOString(),
+            source: 'auto',
+          });
           store.appendOrderEvent(current.id, {
             actor: 'system',
             message: `${stageLabel} WhatsApp Cloud API error: ${sent.error || 'failed'}`,
@@ -1891,6 +2095,21 @@ class WhatsAppManager {
         if (stage === 'order_delivered') current.deliveredNoticeSentAt = now;
         if (stage === 'order_cancelled') current.cancelNoticeSentAt = now;
         store.upsertOrder(current);
+        store.recordMessageLog({
+          orderId: current.id,
+          shopifyOrderId: current.shopifyOrderId,
+          orderNumber: current.orderNumber,
+          customerName: current.customerName,
+          customerPhone: current.customerPhone,
+          stage,
+          channel: 'cloud_api',
+          templateName: sent.usedTemplate || null,
+          messagePreview: fallbackText,
+          whatsappMessageId: sent.messageId || null,
+          status: 'sent',
+          sentAt: now,
+          source: 'auto',
+        });
         store.appendOrderEvent(current.id, {
           actor: 'whatsapp',
           message: sent.usedTemplate
@@ -1916,7 +2135,7 @@ class WhatsAppManager {
         }
       }
 
-      await this.sock.sendMessage(targetJid, { text: fallbackText });
+      const sent = await this.sock.sendMessage(targetJid, { text: fallbackText });
       const now = new Date().toISOString();
       current.whatsappTargetJid = targetJid;
       if (stage === 'order_confirmed') current.confirmNoticeSentAt = now;
@@ -1924,6 +2143,20 @@ class WhatsAppManager {
       if (stage === 'order_delivered') current.deliveredNoticeSentAt = now;
       if (stage === 'order_cancelled') current.cancelNoticeSentAt = now;
       store.upsertOrder(current);
+      store.recordMessageLog({
+        orderId: current.id,
+        shopifyOrderId: current.shopifyOrderId,
+        orderNumber: current.orderNumber,
+        customerName: current.customerName,
+        customerPhone: current.customerPhone,
+        stage,
+        channel: 'baileys_qr',
+        messagePreview: fallbackText,
+        whatsappMessageId: sent?.key?.id || null,
+        status: 'sent',
+        sentAt: now,
+        source: 'auto',
+      });
       store.appendOrderEvent(current.id, {
         actor: 'whatsapp',
         message: `${stageLabel} WhatsApp notification sent to ${current.customerPhone}`,
@@ -1931,9 +2164,24 @@ class WhatsAppManager {
       await store.flushRemote();
       return store.getOrderById(current.id) || current;
     } catch (err) {
+      const errMsg = err instanceof Error ? err.message : 'failed';
+      store.recordMessageLog({
+        orderId: order.id,
+        shopifyOrderId: order.shopifyOrderId,
+        orderNumber: order.orderNumber,
+        customerName: order.customerName,
+        customerPhone: order.customerPhone,
+        stage,
+        channel: isWhatsAppCloudActive(store.getSettings()) ? 'cloud_api' : 'baileys_qr',
+        messagePreview: `${stage} notification for ${order.orderNumber}`,
+        status: 'failed',
+        error: errMsg,
+        sentAt: new Date().toISOString(),
+        source: 'auto',
+      });
       store.appendOrderEvent(order.id, {
         actor: 'system',
-        message: `Lifecycle WhatsApp send error (${stage}): ${err instanceof Error ? err.message : 'failed'}`,
+        message: `Lifecycle WhatsApp send error (${stage}): ${errMsg}`,
       });
       return store.getOrderById(order.id) || order;
     } finally {
@@ -2056,10 +2304,13 @@ class WhatsAppManager {
       channel === 'whatsapp_text' ||
       (channel === 'manual' && settings.autoSendOrderStatusNotifications !== false);
 
+    const noticeStage =
+      resolution.decision === 'confirm' ? 'order_confirmed' : 'order_cancelled';
     const alreadySentNotice =
-      resolution.decision === 'confirm'
+      (resolution.decision === 'confirm'
         ? Boolean(order.confirmNoticeSentAt)
-        : Boolean(order.cancelNoticeSentAt);
+        : Boolean(order.cancelNoticeSentAt)) ||
+      Boolean(store.hasSentMessageLog(order.id, noticeStage, null, order.shopifyOrderId));
 
     if (shouldNotifyCustomerStatus && !alreadySentNotice && isWhatsAppCloudActive(settings)) {
       const replyTemplate =
@@ -2070,7 +2321,7 @@ class WhatsAppManager {
       const sent = await sendWhatsAppCloudLifecycleNotification(
         settings,
         order,
-        resolution.decision === 'confirm' ? 'order_confirmed' : 'order_cancelled',
+        noticeStage,
         replyText
       );
       if (sent.ok) {
@@ -2078,6 +2329,21 @@ class WhatsAppManager {
         if (resolution.decision === 'confirm') order.confirmNoticeSentAt = now;
         else order.cancelNoticeSentAt = now;
         store.upsertOrder(order);
+        store.recordMessageLog({
+          orderId: order.id,
+          shopifyOrderId: order.shopifyOrderId,
+          orderNumber: order.orderNumber,
+          customerName: order.customerName,
+          customerPhone: order.customerPhone,
+          stage: noticeStage,
+          channel: 'cloud_api',
+          templateName: sent.usedTemplate || null,
+          messagePreview: replyText,
+          whatsappMessageId: sent.messageId || null,
+          status: 'sent',
+          sentAt: now,
+          source: channel === 'manual' ? 'manual' : 'auto',
+        });
         store.appendOrderEvent(order.id, {
           actor: 'whatsapp',
           message: sent.usedTemplate
@@ -2090,6 +2356,21 @@ class WhatsAppManager {
         });
         await store.flushRemote();
       } else {
+        store.recordMessageLog({
+          orderId: order.id,
+          shopifyOrderId: order.shopifyOrderId,
+          orderNumber: order.orderNumber,
+          customerName: order.customerName,
+          customerPhone: order.customerPhone,
+          stage: noticeStage,
+          channel: 'cloud_api',
+          templateName: sent.usedTemplate || null,
+          messagePreview: replyText,
+          status: 'failed',
+          error: sent.error || 'WhatsApp Cloud API send failed',
+          sentAt: new Date().toISOString(),
+          source: channel === 'manual' ? 'manual' : 'auto',
+        });
         store.appendOrderEvent(order.id, {
           actor: 'system',
           message:
@@ -2118,13 +2399,16 @@ class WhatsAppManager {
         const replyText = formatOrderTemplate(replyTemplate, order, settings);
 
         let sentOk = false;
+        let sentMsgId: string | null = null;
         try {
-          await this.sock.sendMessage(replyJid, { text: replyText });
+          const sentMsg = await this.sock.sendMessage(replyJid, { text: replyText });
+          sentMsgId = sentMsg?.key?.id || null;
           sentOk = true;
         } catch {
           if (phoneJid && phoneJid !== replyJid) {
             try {
-              await this.sock.sendMessage(phoneJid, { text: replyText });
+              const sentMsg = await this.sock.sendMessage(phoneJid, { text: replyText });
+              sentMsgId = sentMsg?.key?.id || null;
               sentOk = true;
             } catch {
               sentOk = false;
@@ -2137,6 +2421,20 @@ class WhatsAppManager {
           if (resolution.decision === 'confirm') order.confirmNoticeSentAt = now;
           else order.cancelNoticeSentAt = now;
           store.upsertOrder(order);
+          store.recordMessageLog({
+            orderId: order.id,
+            shopifyOrderId: order.shopifyOrderId,
+            orderNumber: order.orderNumber,
+            customerName: order.customerName,
+            customerPhone: order.customerPhone,
+            stage: noticeStage,
+            channel: 'baileys_qr',
+            messagePreview: replyText,
+            whatsappMessageId: sentMsgId,
+            status: 'sent',
+            sentAt: now,
+            source: channel === 'manual' ? 'manual' : 'auto',
+          });
           store.appendOrderEvent(order.id, {
             actor: 'whatsapp',
             message:

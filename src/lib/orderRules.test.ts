@@ -47,6 +47,8 @@ import {
   isOrderOnOrAfterStartDate,
   isOrderPendingConfirmation,
   isOrderReadyToDispatch,
+  isOrderReturnedCourier,
+  isOrderRtoInTransit,
   isOrderRtoReturn,
   isOrderTrackingAdded,
   isTransientWhatsAppError,
@@ -2456,6 +2458,93 @@ test('shouldAutoMarkDeliveredCodOrderAsPaid strictly allows ONLY successfully de
   const merged = mergeProgressedOrderRecords(deliveredCodOrder, paidVersion);
   assert.equal(merged.financialStatus, 'paid');
 });
+
+test('Cancelled restocked orders never appear as RTO Return, In Transit For Return goes to RTO Return, and returned shipments go to Returned Courier', () => {
+  const cancelledRestocked: OrderRecord = {
+    id: 'ord-1528',
+    shopifyOrderId: '1528',
+    orderNumber: '#1528',
+    customerName: 'Test Cancelled',
+    customerPhone: '+919820000002',
+    customerEmail: '',
+    totalPrice: '975.00',
+    currency: 'INR',
+    lineItemsSummary: '1x Almond Cookies',
+    financialStatus: 'refunded',
+    fulfillmentStatus: 'restocked',
+    shipmentStatus: null,
+    shopifyCancelledAt: '2026-12-10T10:00:00.000Z',
+    paymentMethod: 'Prepaid',
+    shopifyTags: 'cancelled by user, Magic, upi',
+    orderNote: '',
+    lastCourierScanRemark: null,
+    pollStatus: 'cancelled_by_user',
+    whatsappMessageId: null,
+    pollQuestion: '',
+    pollSentAt: null,
+    respondedAt: null,
+    responseChannel: null,
+    shopifySynced: true,
+    createdAt: '2026-12-10T09:00:00.000Z',
+    events: [],
+  };
+
+  assert.equal(isOrderRtoReturn(cancelledRestocked), false);
+  assert.equal(isOrderRtoInTransit(cancelledRestocked), false);
+  assert.equal(isOrderReturnedCourier(cancelledRestocked), false);
+  assert.equal(isOrderDelivered(cancelledRestocked), false);
+  assert.deepEqual(getDispatchStatusInfo(cancelledRestocked), {
+    code: 'cancelled',
+    label: 'Cancelled',
+  });
+
+  const inTransitForReturn: OrderRecord = {
+    ...cancelledRestocked,
+    id: 'ord-1485',
+    shopifyOrderId: '1485',
+    orderNumber: '#1485',
+    financialStatus: 'pending',
+    fulfillmentStatus: 'fulfilled',
+    shipmentStatus: 'in_transit',
+    shopifyCancelledAt: null,
+    paymentMethod: 'COD',
+    shopifyTags: 'cod, confirm, LOW RTO Risk, Magic',
+    orderNote: 'In Transit For Return',
+    lastCourierScanRemark: 'Added to Bag',
+    pollStatus: 'confirmed',
+  };
+
+  assert.equal(isOrderRtoReturn(inTransitForReturn), true);
+  assert.equal(isOrderRtoInTransit(inTransitForReturn), true);
+  assert.equal(isOrderReturnedCourier(inTransitForReturn), false);
+  assert.equal(isOrderDelivered(inTransitForReturn), false);
+  assert.equal(isOrderInTransit(inTransitForReturn), false);
+  assert.deepEqual(getDispatchStatusInfo(inTransitForReturn), {
+    code: 'rto_return',
+    label: 'RTO Return',
+  });
+
+  const returnedCourierOrder: OrderRecord = {
+    ...inTransitForReturn,
+    id: 'ord-1377',
+    shopifyOrderId: '1377',
+    orderNumber: '#1377',
+    shipmentStatus: 'delivered', // Shopify marks RTO-delivered as delivered
+    orderNote: 'This shipment has been Returned',
+    lastCourierScanRemark: 'RETURN Accepted',
+  };
+
+  assert.equal(isOrderRtoReturn(returnedCourierOrder), true);
+  assert.equal(isOrderReturnedCourier(returnedCourierOrder), true);
+  assert.equal(isOrderRtoInTransit(returnedCourierOrder), false);
+  assert.equal(isOrderDelivered(returnedCourierOrder), false);
+  assert.equal(shouldAutoMarkDeliveredCodOrderAsPaid(returnedCourierOrder), false);
+  assert.deepEqual(getDispatchStatusInfo(returnedCourierOrder), {
+    code: 'returned_courier',
+    label: 'Returned Courier',
+  });
+});
+
 
 
 

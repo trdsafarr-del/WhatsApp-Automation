@@ -1214,7 +1214,7 @@ export function buildMonthlyExcelWorkbook({
         if (dispatch.code === 'delivered') {
           c.fill = solidFill(COLORS.emeraldFill);
           c.font = { name: 'Calibri', size: 10, bold: true, color: { argb: COLORS.emeraldText } };
-        } else if (dispatch.code === 'rto_return') {
+        } else if (dispatch.code === 'rto_return' || dispatch.code === 'returned_courier') {
           c.fill = solidFill(COLORS.roseFill);
           c.font = { name: 'Calibri', size: 10, bold: true, color: { argb: COLORS.roseText } };
         } else if (dispatch.code === 'in_transit' || dispatch.code === 'tracking_added') {

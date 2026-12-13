@@ -1541,10 +1541,15 @@ export function registerWhatsAppCloudRoutes(
 
     let statusesTracked = 0;
     for (const st of statusEvents) {
+      let updatedLog = store.updateMessageLogStatusByWamid(st.messageId, st.status, st.errorText);
       let order = store.getOrderByWhatsAppMessageId(st.messageId);
-      if (!order) {
+      if (!order && !updatedLog) {
         await ensureFreshOnce();
+        updatedLog = store.updateMessageLogStatusByWamid(st.messageId, st.status, st.errorText);
         order = store.getOrderByWhatsAppMessageId(st.messageId);
+      }
+      if (updatedLog) {
+        statusesTracked += 1;
       }
       if (!order) continue;
 
